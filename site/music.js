@@ -1,5 +1,6 @@
 // Music model: token text -> events -> tab. Pure functions, no DOM.
 // Token text, per voice: "E5:8 C5+G4:4. r:8 F#4@3=2:16t" (pitch as printed, :duration, @string, =finger, !pima, _ tie, ^ slur, ~ grace)
+// A capo leaves the written pitch alone: tab frets count from the capo, fewer frets are left, and it all sounds capo semitones higher.
 
 export const Q = 1680; // ticks per quarter
 const SEMI = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
@@ -65,12 +66,15 @@ export function meter(t) {
 
 /* ---------- a whole piece, resolved ---------- */
 
+export const FRETS = 19;
+export const capoOf = (p) => (Number.isInteger(p?.capo) && p.capo > 0 && p.capo < 10 ? p.capo : 0);
+
 // lines: [{key, time, measures:[{v:[..], key?, time?, bar?, end?, pos?}]}]
-export function resolve(lines, tuning = 'std') {
+export function resolve(lines, tuning = 'std', capo = 0) {
   const out = [];
   let key = 0, time = '4/4', at = 0, number = 1, carry = {};
   const open = TUNINGS[tuning] || TUNINGS.std;
-  const low = open.midi[5], high = open.midi[0] + 19;
+  const low = open.midi[5], high = open.midi[0] + FRETS - capo;
   lines.forEach((line, li) => {
     if (!line || !line.measures) return;
     if (Number.isFinite(line.key)) key = line.key;
@@ -161,8 +165,8 @@ function slice(voices, len) {
 
 /* ---------- fingering: beam search over string choices and hand position ---------- */
 
-export function assignTab(measures, tuning = 'std') {
-  const open = (TUNINGS[tuning] || TUNINGS.std).midi;
+export function assignTab(measures, tuning = 'std', capo = 0) {
+  const open = (TUNINGS[tuning] || TUNINGS.std).midi, top = FRETS - capo;
   const slices = [];
   for (const m of measures) for (const s of m.slices) slices.push({ s, t: m.at + s.t });
   let beam = [{ cost: 0, pos: 1, held: [], prev: null, combo: null, last: null }];
@@ -178,7 +182,7 @@ export function assignTab(measures, tuning = 'std') {
       uniq.set(n.midi, u);
     }
     const notes = [...uniq.values()].sort((a, b) => b.midi - a.midi);
-    const cands = combos(notes, open);
+    const cands = combos(notes, open, top);
     const next = [];
     for (const st of beam) {
       const held = st.held.filter((h) => h.end > t + 2);
@@ -226,21 +230,21 @@ export function assignTab(measures, tuning = 'std') {
     }
   }
   fingers(slices);
-  for (const m of measures) for (const v of m.voices) for (const ev of v.events) for (const g of ev.graces) for (const n of g.notes) graceTab(n, ev.notes[0], open);
+  for (const m of measures) for (const v of m.voices) for (const ev of v.events) for (const g of ev.graces) for (const n of g.notes) graceTab(n, ev.notes[0], open, top);
   return measures;
 }
 
-function graceTab(n, main, open) {
-  const on = main?.str && n.midi - open[main.str - 1] >= 0 ? main.str : open.findIndex((o) => n.midi - o >= 0 && n.midi - o < 20) + 1;
+function graceTab(n, main, open, top) {
+  const on = main?.str && n.midi - open[main.str - 1] >= 0 ? main.str : open.findIndex((o) => n.midi - o >= 0 && n.midi - o <= top) + 1;
   n.str = on; n.fret = on ? n.midi - open[on - 1] : null;
 }
 
-function combos(notes, open) {
+function combos(notes, open, top) {
   const opts = notes.map((n) => {
     const list = [];
     for (let i = 0; i < 6; i++) {
       const f = n.midi - open[i];
-      if (f < 0 || f > 19) continue;
+      if (f < 0 || f > top) continue;
       let c = 0.06 * f + (i > 1 ? 0.12 * Math.max(0, f - 6) : 0) + (f > 12 ? 1 : 0);
       if (f === 0) c -= 0.25;
       if (n.string && n.string !== i + 1) c += 40;
@@ -304,6 +308,25 @@ function fingers(slices) {
     s.hold = held.map((h) => ({ str: h.str, fret: h.fret, fin: h.finger }));
     held.push(...s.notes.filter((n) => n.str).map((n) => ({ str: n.str, fret: n.fret, finger: n.fin || 0, end: t + n.dur })));
   }
+}
+
+/* ---------- repeats: the order the measures are played in ---------- */
+
+// |: starts a repeat, :| ends one, :|: does both, |:| repeats one measure. A :| without |: goes back to the
+// first full measure, or to just after the previous repeat. Each repeat plays twice; the second time skips
+// the 1st ending. Every :| jumps once at most, so bad input can't loop.
+export function unroll(ms) {
+  const out = [], done = new Set();
+  let from = Math.max(0, ms.findIndex((m) => !m.pickup)), again = -1;
+  for (let i = 0; i < ms.length && out.length <= ms.length * 2;) {
+    const m = ms[i], bar = m.bar || '';
+    if (/^\|:/.test(bar) && i > again) from = i;
+    if (i > again || m.end !== 1) out.push(m);
+    if (/:\|:?$/.test(bar) && !done.has(i)) { done.add(i); again = i; i = from; continue; }
+    if (done.has(i) && i === again) from = i + 1;
+    i++;
+  }
+  return out;
 }
 
 /* ---------- practice sections ---------- */

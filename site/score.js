@@ -223,11 +223,13 @@ export function fretRange(ms) {
   return [a, b];
 }
 
-export function drawBoard(el, [a, b], s, next) {
+// With a capo, frets are counted from it (as in the tab): the nut is drawn as the capo and labelled.
+export function drawBoard(el, [a, b], s, next, capo = 0) {
   const W = Math.max(300, el.clientWidth), n = b - a + 1, L = 34, fw = (W - L - 8) / n, g = 19, T = 13, H = T + g * 5 + 32;
   const y = (str) => T + (str - 1) * g, x = (f) => (f ? L + (f - a + 0.5) * fw : L - 18);
   const kids = [svg('rect', { x: L, y: T - 7, width: n * fw, height: g * 5 + 14, class: 'neck' })];
-  for (let i = 0; i <= n; i++) kids.push(svg('line', { x1: L + i * fw, x2: L + i * fw, y1: T - 7, y2: T + g * 5 + 7, class: i === 0 && a === 1 ? 'nut' : 'wire' }));
+  for (let i = 0; i <= n; i++) kids.push(svg('line', { x1: L + i * fw, x2: L + i * fw, y1: T - 7, y2: T + g * 5 + 7, class: i === 0 && a === 1 ? (capo ? 'nut capo' : 'nut') : 'wire' }));
+  if (capo) kids.push(svg('text', { x: 2, y: H - 5, class: 'fno capot' }, `Capo ${capo}`));
   for (let f = a; f <= b; f++) kids.push(svg('text', { x: L + (f - a + 0.5) * fw, y: H - 5, class: 'fno' + ([5, 7, 9, 12].includes(f) ? ' mark' : '') }, f));
   for (let i = 1; i <= 6; i++) kids.push(svg('line', { x1: L - 6, x2: L + n * fw, y1: y(i), y2: y(i), class: 'str', 'stroke-width': 0.8 + i * 0.28 }));
   const dot = (str, f, cls, label) => {
@@ -239,7 +241,7 @@ export function drawBoard(el, [a, b], s, next) {
   for (const q of next?.notes || []) if (q.str && !(s?.notes || []).some((p) => p.str === q.str && p.fret === q.fret)) dot(q.str, q.fret, 'nx');
   for (const h of s?.hold || []) if (h.str && !now.has(h.str)) dot(h.str, h.fret, 'hd', h.fin || '');
   for (const q of new Map((s?.notes || []).filter((q) => q.str).map((q) => [q.str, q])).values()) dot(q.str, q.fret, 'nw', q.fret ? q.fin || '' : '0');
-  el.replaceChildren(svg('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', 'aria-label': 'Left hand: ' + ((s?.notes || []).filter((q) => q.str).map((q) => `string ${q.str} ${q.fret ? 'fret ' + q.fret + (q.fin ? ' finger ' + q.fin : '') : 'open'}`).join(', ') || 'no notes') }, ...kids));
+  el.replaceChildren(svg('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', 'aria-label': (capo ? `Capo at fret ${capo}, frets counted from it. ` : '') + 'Left hand: ' + ((s?.notes || []).filter((q) => q.str).map((q) => `string ${q.str} ${q.fret ? 'fret ' + q.fret + (q.fin ? ' finger ' + q.fin : '') : 'open'}`).join(', ') || 'no notes') }, ...kids));
 }
 
 /* ---------- rosette: one wedge per section, one ring per step ---------- */

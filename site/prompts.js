@@ -36,8 +36,8 @@ export const HEADER = (n) => `
 
 Image ${n} is the whole first page. Use it only to add these fields to the same JSON object: "title" and "composer" as printed (null if absent), "tempo" (a number: the metronome mark if printed, otherwise a musical performance tempo in beats per minute for this piece, counting dotted beats in 6/8, 9/8 and 12/8), "tuning" ("dropD" if the score asks for the 6th string in D, "gd" for 6th in D and 5th in G, "lute" for the 3rd string in F sharp, otherwise "std").`;
 
-export const coachPrompt = ({ piece, ms, bpm, q, past, tuning }) => `You are an experienced classical guitar teacher. The student reads notation, plays short pieces as a hobby and is now working on the measures below.
-Piece: ${JSON.stringify(piece.title || 'untitled')}${piece.composer ? ' by ' + JSON.stringify(piece.composer) : ''}. Tuning: ${tuning}. Goal tempo ${piece.tempo} beats per minute, now practicing at ${bpm}.
+export const coachPrompt = ({ piece, ms, bpm, q, past, tuning, capo }) => `You are an experienced classical guitar teacher. The student reads notation, plays short pieces as a hobby and is now working on the measures below.
+Piece: ${JSON.stringify(piece.title || 'untitled')}${piece.composer ? ' by ' + JSON.stringify(piece.composer) : ''}. Tuning: ${tuning}${capo ? `, capo at fret ${capo} (tab frets count from the capo)` : ''}. Goal tempo ${piece.tempo} beats per minute, now practicing at ${bpm}.
 Pitches are written pitch (guitar sounds an octave lower). "s2f5" means 2nd string, 5th fret. The tab was chosen by software and the notes were read from a photo, so either can be wrong: if something looks unplayable or unmusical, say so.
 
 ${asText(ms.slice(0, 24))}
