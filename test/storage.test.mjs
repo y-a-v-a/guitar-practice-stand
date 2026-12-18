@@ -294,7 +294,7 @@ test('a full storage is reported', async () => {
   assert.deepEqual(env.errors, []);
 });
 
-test('a full-storage message goes away once saving works again', { todo: 'bug: saved() is only ever called with an error, so "Storage is full…" stays on the home page after later saves succeed' }, async () => {
+test('a full-storage message goes away once saving works again', async () => {
   const page = await env.open();
   await openExample(page);
   await page.evaluate(() => { window.saveFail = 'quota_exceeded'; });
@@ -306,7 +306,7 @@ test('a full-storage message goes away once saving works again', { todo: 'bug: s
   assert.equal(await page.evaluate(() => document.getElementById('saved').textContent), '');
 });
 
-test('a change made just before the page goes away is not lost', { todo: 'bug: saves wait 600 ms and nothing flushes them on pagehide/visibilitychange, so a reload or app switch right after a tap drops it' }, async () => {
+test('a change made just before the page goes away is not lost', async () => {
   const page = await env.open('/?mock&persist');
   await openExample(page);
   await page.waitForFunction(() => document.getElementById('home').hidden);

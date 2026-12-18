@@ -142,13 +142,15 @@ test('Tempo: one clean pass at 100% learns the section, back tomorrow', async ()
   assert.deepEqual(env.errors, []);
 });
 
-test('after "Learned", the page-turn keys do not rate a pass that is no longer offered', { todo: 'bug: after done(), ArrowLeft/PageUp still call rate(false) and demote the just-learned section' }, async () => {
+test('after "Learned", the page-turn keys do not rate a pass that is no longer offered', async () => {
   const { page } = env;
   await blur(page);
   await page.keyboard.press('PageUp');
+  await page.keyboard.press('PageDown');
   await page.waitForTimeout(800); // a demotion would be saved after the 600 ms debounce
   assert.equal((await prog(page)).m['0.0'].s, 5);
   assert.match(await say(page), /^Learned/);
+  assert.match(await page.innerText('#bar button.go'), /Start measures 3–4/, 'the next task is still offered');
 });
 
 test('a learned section comes back as a refresh; a clean pass at full tempo stretches the interval', async () => {
@@ -355,7 +357,7 @@ test('Notation/Tab/Both and the fretboard switch are remembered', async () => {
 for (const width of [390, 320]) {
   test(`nothing scrolls sideways at ${width} px: home, piece, every practice step, check and scan`, async () => {
     const page = await env.open('/?mock', { width });
-    const fits = (p, where) => fitsBut(p, where, width < 390 ? '#bar' : ''); // the bar at 320 px has its own todo test below
+    const fits = (p, where) => fitsBut(p, where);
     await page.waitForSelector('.piece');
     await fits(page, 'home');
     await openExample(page);
@@ -388,7 +390,7 @@ for (const width of [390, 320]) {
   });
 }
 
-test('at 320 px the practice bar fits, with the tempo readout visible', { todo: 'bug: at 320 px the #bar row (play, −, tempo, +, Click, Count-in) is 339 px wide; the page scrolls sideways and #tempo is squeezed to 0 px' }, async () => {
+test('at 320 px the practice bar fits, with the tempo readout visible', async () => {
   const page = await env.open('/?mock', { width: 320 });
   await practiceExample(page);
   assert.ok(await page.evaluate(() => document.getElementById('tempo').getBoundingClientRect().width > 20), 'tempo readout has no room');

@@ -10,7 +10,7 @@ Started in a claude.ai chat on 2026-12-18 and moved here.
 - Always update this one. Saved pieces and progress belong to it and do not follow a new artifact.
 - `site/` is identical to live version `1797580119-c6e2`. Compare with the live files before the first publish in case it changed since.
 - Declared capabilities, all needed: `{"db":{},"assets":{},"user":{},"sample":{"images":true},"ui":{"claims":"all"}}`. Check they are still declared after publishing.
-- It was published as eight separate files; `site/musicxml.js` makes nine, so publish that one too. If the Artifact tool here takes several files, publish `site/`. If it takes only one HTML file, run `npm run build` and publish `dist/index.html`.
+- It was published as eight separate files; `site/musicxml.js` and `site/progress.js` make ten, so publish those too. If the Artifact tool here takes several files, publish `site/`. If it takes only one HTML file, run `npm run build` and publish `dist/index.html`.
 
 ## Commands
 
@@ -33,6 +33,7 @@ No framework, plain ES modules in `site/`:
 - `score.js`: notation (VexFlow) with tab, fretboard, rosette. A measure VexFlow can't draw becomes a plain placeholder; the rest still renders.
 - `audio.js`: Karplus-Strong string and the loop scheduler. Ties and slurs are marked in pure passes (`joinTies`, `markSlurs`); `strikes` says what a slice sounds like. The Player re-reads ties in playing order (`tiePlan`), so a section starting on the second half of a tie strikes it and a tie into a 1st ending holds into the 2nd; `held(n, ms)` says the same for stepping note by note. Tempo counts beats of the piece's first meter (`m.tempoBeat`); after a meter change note values keep their speed and the click follows each measure's beats.
 - `musicxml.js`: MusicXML export (`toMusicXML`) and import (`fromMusicXML`, `readScore` for `.mxl`). Pure, its own small XML reader. Pitch is written in a G clef with octave change -1, so `<pitch>` is a token's octave minus one; import also takes a plain treble clef with `<transpose><octave-change>-1`. Import adds an accidental wherever `music.js` would otherwise resolve a different pitch, and takes string numbers from a tab staff or part.
+- `progress.js`: keeps progress, joins and coach notes on the same music when measures are added, deleted or read again (`remap`, `align`, `snap`/`unsnap` for undo), and merges two devices' progress (`mergeProg`). Pure, no DOM.
 - `app.js`: storage, routing, views.
 - `vexflow.js`: vendored, vexflow 4.2.5 `build/cjs/vexflow-bravura.js`. Don't edit.
 
@@ -46,7 +47,13 @@ Measures may carry `bar` (`|:`, `:|`, `:|:`, `|:|`, `||`, `|]`) and `end` (1 or 
 
 ### Data
 
-Per viewer, in `data/users/<id>/`: `piece-<id>` (lines, measures, settings, coach notes; optional `capo` 1–9, absent means none) and `prog-<id>` (step, tempo and refresh date per measure). Progress is keyed by measure, so changing the section length keeps it. Photo strips are in `assets`. Without `db` it falls back to localStorage. Saved data must keep loading after a change: keep keys and ids, or convert them.
+Per viewer, in `data/users/<id>/`: `piece-<id>` (lines, measures, settings, coach notes; optional `capo` 1–9, absent means none) and `prog-<id>` (step, tempo, refresh date and `at` per measure, joins `j`/`jp`, `last`; optional `reset`, the time of the last Reset progress). Every saved doc gets an optional `rev` (a time, raised on each save; a doc without it is older). Photo strips are in `assets`. Without `db` it falls back to localStorage, and says so when that fails. Saved data must keep loading after a change: keep keys and ids, or convert them.
+
+- Progress, joins and notes are keyed by measure id `line.index`, so changing the section length keeps them. Ids stay positional: adding or deleting a measure moves the keys of that line's later measures (`progress.js`), and undo puts them back. A re-read with another measure count is lined up when the old and new measures differ in one place only; otherwise progress stays put and the check view says so.
+- Saves wait 600 ms. When the page is hidden or closed every pending doc is written at once and also journaled to localStorage (`stand.journal`, with the viewer's id). After the first snapshot the journal is replayed: a piece wins if its `rev` is newer, a prog is merged. An entry is dropped once its write is acknowledged.
+- Two devices: a snapshot is copied into the object already in use (never a new object), and the open view is redrawn, waiting while something is typed, played or asked. Progs merge per measure by newest `at` (joins: union, newer `last` wins; `reset` drops anything older). Pieces are last writer wins, and are not touched while a line of them is being read. Comparisons ignore key order.
+- Deleting a piece leaves a tombstone for the session (`gone`): reading stops, a late reading or coach answer can't save it again. A piece deleted on another device sends its open view home with a message.
+- A strip that fails to upload (after one retry) lives only in memory: the check view names the lines, and it is uploaded again in the background while the page is open.
 
 ## Platform limits
 
@@ -63,4 +70,4 @@ Per viewer, in `data/users/<id>/`: `piece-<id>` (lines, measures, settings, coac
 
 Capo: the score is read as written, tab frets count from the capo, fewer frets are left above it (`FRETS - capo`), and playback sounds `capo` semitones higher.
 
-Known gaps: no D.C./D.S./coda, the capo isn't read from the photo or exported, stepping note by note reads ties as written (a tie into a 2nd ending is struck there). MusicXML import keeps one part, one staff, four voices and 200 measures; it drops dynamics, articulations, lyrics, chord symbols, third endings and tuplets other than 3, 5, 6 and 7, and takes slurs over more than seven notes as phrasing. Lengths without a token become tied notes.
+Known gaps: no D.C./D.S./coda, the capo isn't exported, stepping note by note reads ties as written (a tie into a 2nd ending is struck there). The capo is read from the first page (`HEADER`) but this was never tried on a real photo. MusicXML import keeps one part, one staff, four voices and 200 measures; it drops dynamics, articulations, lyrics, chord symbols, third endings and tuplets other than 3, 5, 6 and 7, and takes slurs over more than seven notes as phrasing. Lengths without a token become tied notes.
