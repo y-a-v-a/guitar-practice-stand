@@ -49,3 +49,11 @@ A measure is stored as one string per voice, for example `E5:8 C5+G4:4. r:8 F#4@
 ## Status
 
 A personal project. Reading accuracy on real photos, and syncing between two real devices, have had little testing so far; see “Not verified yet” in [CLAUDE.md](CLAUDE.md).
+
+## License
+
+[MIT](LICENSE). `site/vexflow.js` is VexFlow, under its own MIT license.
+
+---
+
+© 2026 Vincent Bruijn
