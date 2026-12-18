@@ -7,7 +7,7 @@ import * as G from './progress.js';
 import * as B from './backup.js';
 import * as R from './accuracy.js';
 import { PROMPT, HEADER, PROMPT_VERSION, coachPrompt } from './prompts.js';
-const { mergeProg, canon } = G;
+const { mergeProg, mergeGone, canon } = G;
 
 /* ---------- small helpers ---------- */
 
@@ -47,20 +47,26 @@ const EXAMPLE = {
 
 const pieces = new Map([['example', EXAMPLE]]), progs = new Map(), blobs = new Map();
 const cap = { sample: null, assets: null, images: 0, col: null, asked: false, uid: null };
-// pend: written but not yet acknowledged. gone: pieces deleted here or on another device, never saved again.
-const pend = new Map(), chain = new Map(), gone = new Set(), fresh = new Set();
+// pend: written but not yet acknowledged. gone: pieces deleted here or on another device, never saved again; with a database they
+// are also in the tombstone doc (tomb, progress.js mergeGone), so they stay deleted after a reload. fresh: made here and not yet seen
+// in a snapshot; acked: written at least once.
+const pend = new Map(), chain = new Map(), gone = new Set(), fresh = new Set(), acked = new Set();
+const tomb = { kind: 'gone', id: G.GONE, ids: {} };
 let loading = true, journal = local.get('journal', null), bad = false;
-const keyOf = (doc) => (doc.kind === 'piece' ? 'piece-' : 'prog-') + doc.id;
+const keyOf = (doc) => (doc.kind === 'gone' ? G.GONE : (doc.kind === 'piece' ? 'piece-' : 'prog-') + doc.id);
+// equal but for rev: nothing to show or to send back
+const same = (x, y) => canon({ ...x, rev: 0 }) === canon({ ...y, rev: 0 });
 // a document changed elsewhere is copied into the object already in use, so no view keeps a stale copy and writes it back
 const put = (obj, next) => { for (const k of Object.keys(obj)) if (!(k in next)) delete obj[k]; return Object.assign(obj, next); };
 
 function save(doc) {
-  if (gone.has(doc.id)) return;
+  if (doc.kind !== 'gone' && gone.has(doc.id)) return;
   doc.rev = Math.max(Date.now(), (doc.rev || 0) + 1); // optional; a doc without it is older than any with it
-  (doc.kind === 'piece' ? pieces : progs).set(doc.id, doc);
+  if (doc.kind !== 'gone') (doc.kind === 'piece' ? pieces : progs).set(doc.id, doc);
   const key = keyOf(doc);
   if (!cap.col) {
     if (loading) return void pend.set(key, { doc });
+    if (doc.kind === 'gone') return; // one browser, nothing to tell
     if (local.set('docs', { ...local.get('docs', {}), [key]: doc })) ok();
     else saved('This browser’s storage is full or blocked, so changes are not being kept. Delete a piece to make room.', true);
     return;
@@ -79,6 +85,7 @@ function flush(key) {
     try {
       await cap.col.doc(key).set(body);
       if (pend.get(key) === p) pend.delete(key);
+      if (body.kind === 'piece') acked.add(body.id);
       unjournal(key, body.rev);
       ok();
     } catch (e) {
@@ -92,10 +99,13 @@ function flush(key) {
   job.then(() => { if (chain.get(key) === job) chain.delete(key); });
 }
 // The page is hidden or closing: write everything now, and keep a copy in this browser in case the write doesn't finish.
+// journal.fresh: its pieces that were never written, the only ones replay may make anew.
 function flushAll() {
   if (cap.uid && pend.size) {
-    journal = { uid: cap.uid, docs: { ...(journal?.uid === cap.uid ? journal.docs : {}), ...Object.fromEntries([...pend].map(([k, p]) => [k, p.doc])) } };
-    local.set('journal', journal);
+    const was = journal?.uid === cap.uid ? journal : null, docs = { ...was?.docs, ...Object.fromEntries([...pend].map(([k, p]) => [k, p.doc])) };
+    const novel = [...new Set([...(was?.fresh || []), ...fresh])].filter((id) => !acked.has(id) && docs['piece-' + id]);
+    journal = { uid: cap.uid, docs, ...(novel.length && { fresh: novel }) };
+    if (!local.set('journal', journal)) saved('This browser’s storage is full or blocked, so a change made just now may be lost if the page closes before it is saved.', true);
   }
   for (const k of [...pend.keys()]) flush(k);
 }
@@ -104,24 +114,31 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 function unjournal(key, rev) {
   if (!journal?.docs?.[key] || (journal.docs[key].rev || 0) > rev) return;
   delete journal.docs[key];
+  if (journal.fresh) journal.fresh = journal.fresh.filter((id) => journal.docs['piece-' + id]);
   if (!Object.keys(journal.docs).length) journal = null;
   local.set('journal', journal);
 }
-// after the first snapshot: a journaled piece wins if its rev is newer, a journaled prog is merged
-function replay() {
-  for (const [k, d] of Object.entries(journal?.uid === cap.uid ? journal.docs : {})) {
+// after the first snapshot from the server: a journaled piece wins if its rev is newer, a journaled prog is merged. A piece the
+// server doesn't have was deleted elsewhere, unless it was never written at all; a prog comes back only with its piece.
+function replay(changed) {
+  const j = journal?.uid === cap.uid ? journal : null, all = Object.entries(j?.docs || {}), novel = new Set(j?.fresh || []);
+  const tj = j?.docs?.[G.GONE];
+  if (tj) { unjournal(G.GONE, Infinity); const next = mergeGone(tomb, tj); if (canon(next) !== canon(tomb)) { put(tomb, next); for (const id of Object.keys(tomb.ids)) if (id !== 'example') drop(id); save(tomb); } }
+  for (const [k, d] of [...all.filter(([, d]) => d?.kind === 'piece'), ...all.filter(([, d]) => d?.kind !== 'piece')]) {
     const map = d?.kind === 'piece' ? pieces : d?.kind === 'prog' ? progs : null, cur = map?.get(d.id);
-    if (!map || gone.has(d.id)) { unjournal(k, Infinity); continue; }
+    if (!map || gone.has(d.id) || (!cur && (map === pieces ? !novel.has(d.id) : !pieces.has(d.id)))) { unjournal(k, Infinity); continue; }
+    if (!cur && map === pieces) fresh.add(d.id);
     const next = !cur ? d : d.kind === 'prog' ? mergeProg(cur, d) : (d.rev || 0) > (cur.rev || 0) ? d : cur;
     if (cur && canon(next) === canon(cur)) { unjournal(k, Infinity); continue; }
     if (cur) put(cur, next); else map.set(d.id, next);
     save(map.get(d.id));
+    changed?.add(d.id);
   }
 }
 const saved = (t, err) => { $('saved').textContent = t; bad = !!err; };
 const ok = () => { if (bad) saved(cap.col ? '' : 'Progress is kept in this browser only.'); };
 const progOf = (p) => { if (!progs.has(p.id)) progs.set(p.id, { kind: 'prog', id: p.id, m: {}, j: {} }); return progs.get(p.id); };
-// forget a piece here: stop reading it, never save it again
+// forget a piece here: stop reading it, never save it again, drop what was waiting to be written
 function drop(id) {
   gone.add(id);
   const r = reading.get(id);
@@ -129,7 +146,11 @@ function drop(id) {
   if (ui.id === id) asking?.abort();
   pieces.delete(id); progs.delete(id); fresh.delete(id);
   for (const k of loose) if (k.startsWith(id + '.')) loose.delete(k);
+  for (const k of ['piece-' + id, 'prog-' + id]) { clearTimeout(pend.get(k)?.timer); pend.delete(k); unjournal(k, Infinity); }
 }
+// delete a stored document once any write of it in flight has landed
+const wiped = new Set(); // deletes in flight
+const wipe = (col, k) => { wiped.add(k); return (chain.get(k) || Promise.resolve()).then(() => col.doc(k).delete()).finally(() => wiped.delete(k)); };
 
 async function connect() {
   const use = (n) => window.claude?.use ? window.claude.use(n).catch(() => null) : Promise.resolve(null);
@@ -147,19 +168,28 @@ async function connect() {
   if (!uid) return offline();
   cap.uid = uid;
   const col = db.collection('data/users/' + uid);
-  let first = true;
+  let first = true, replayed = false;
   const slow = setTimeout(() => { if (first) saved('Still loading your saved pieces.'); }, 10000);
   col.onSnapshot((snap) => {
-    const changed = new Set(), seen = new Set();
+    const changed = new Set(), seen = new Set(), tg = snap.docs.find((d) => d.id === G.GONE);
+    if (tg) { // pieces deleted on any device go first, even when they have a write waiting or a line being read
+      const body = clone(tg.data()), next = mergeGone(tomb, body);
+      put(tomb, next);
+      if (!same(next, body) && !pend.has(G.GONE)) save(tomb);
+    }
+    for (const id of Object.keys(tomb.ids)) if (id !== 'example' && !gone.has(id)) { if (pieces.has(id)) changed.add(id); drop(id); }
     for (const d of snap.docs) {
       seen.add(d.id);
+      if (d.id === G.GONE) continue;
       const body = clone(d.data()), map = body?.kind === 'piece' ? pieces : body?.kind === 'prog' ? progs : null;
+      if (map && tomb.ids[body.id] && !wiped.has(d.id)) wipe(col, d.id).catch(() => {}); // written back by a late save
       if (!map || gone.has(body.id)) continue;
       const cur = map.get(body.id);
       if (map === progs && cur) { // progress from two devices is merged measure by measure
         const next = mergeProg(cur, body);
-        if (canon(next) !== canon(cur)) { put(cur, next); changed.add(body.id); }
-        if (canon(next) !== canon(body) && !pend.has(d.id)) save(cur); // this copy knows more: send it back
+        if (!same(next, cur)) changed.add(body.id);
+        put(cur, next);
+        if (!same(next, body) && !pend.has(d.id)) save(cur); // this copy knows more: send it back
         continue;
       }
       if (map === pieces) fresh.delete(body.id);
@@ -173,17 +203,20 @@ async function connect() {
     }
     if (first && (!snap.metadata.fromCache || snap.docs.length)) {
       first = false; loading = false; cap.col = col;
-      replay();
+      if (!snap.metadata.fromCache) { replayed = true; replay(); }
       for (const [, p] of [...pend]) save(p.doc);
       saved('');
       route();
-    } else if (changed.size) refresh(changed);
+    } else {
+      if (!replayed && !snap.metadata.fromCache) { replayed = true; replay(changed); }
+      if (changed.size) refresh(changed);
+    }
   }, () => { clearTimeout(slow); if (first) { first = false; offline(); } else saved('Saving has stopped. Reload the page to continue.'); });
 }
 function offline() {
   if (!loading) return;
   loading = false;
-  for (const [k, d] of Object.entries(local.get('docs', {}))) if (!pend.has(k)) (d.kind === 'piece' ? pieces : progs).set(d.id, d);
+  for (const [k, d] of Object.entries(local.get('docs', {}))) if (!pend.has(k) && (d?.kind === 'piece' || d?.kind === 'prog')) (d.kind === 'piece' ? pieces : progs).set(d.id, d);
   for (const [, p] of pend) save(p.doc);
   pend.clear();
   saved('Progress is kept in this browser only.');
@@ -221,11 +254,13 @@ function look(piece) {
 const rec = (prog, sec) => prog.m[sec.ms.find((m) => !m.pickup)?.id ?? sec.id] || {};
 const stage = (prog, sec) => Math.min(...sec.ms.map((m) => prog.m[m.id]?.s || 0));
 const mark = (piece, sec, patch) => {
-  const prog = progOf(piece);
-  for (const m of sec.ms) prog.m[m.id] = { ...prog.m[m.id], ...patch, at: Date.now() };
-  prog.last = Date.now();
+  const prog = progOf(piece), at = G.stamp(prog);
+  for (const m of sec.ms) prog.m[m.id] = { ...prog.m[m.id], ...patch, at };
+  prog.last = at;
   save(prog);
 };
+// a join done or practised: its time goes in ja, so the merge can tell which device's copy is newer
+const joinMark = (prog, id, patch) => { const at = G.stamp(prog); Object.assign(prog, patch); prog.ja = { ...prog.ja, [id]: at }; prog.last = at; save(prog); };
 const STEPS = ['Listen', 'Find', 'Voices', 'Slow', 'Tempo'];
 function status(prog, sec) {
   const s = stage(prog, sec), r = rec(prog, sec);
@@ -454,7 +489,7 @@ $('xmlin').onchange = async (e) => {
   try { if (f.size < 3e7) r = X.fromMusicXML(await X.readScore(await f.arrayBuffer())); } catch (err) { console.warn('import', err); }
   if (!r?.lines.length) return say(`${r?.warnings[0] || 'That file could not be opened.'} Choose a MusicXML file: .musicxml, .xml or .mxl.`);
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
-  const piece = { kind: 'piece', id, title: r.title || f.name.replace(/\.(musicxml|xml|mxl)$/i, '').slice(0, 80), composer: r.composer, tempo: r.tempo, tuning: r.tuning, size: 0, order: 'start', created: Date.now(), lines: r.lines };
+  const piece = { kind: 'piece', id, title: r.title || f.name.replace(/\.(musicxml|xml|mxl)$/i, '').slice(0, 80), composer: r.composer, tempo: r.tempo, tuning: r.tuning, size: 0, order: 'start', created: Date.now(), lines: r.lines, ...(M.capoOf(r) && { capo: M.capoOf(r) }) };
   fresh.add(id);
   save(piece);
   ui.imported = { id, warnings: r.warnings };
@@ -529,24 +564,29 @@ function restoreAsk(text) {
     h('div', { class: 'row', style: 'margin-top:10px' },
       here ? [btn('Add as copies', () => restore(b, true)), btn('Replace the ones already here', () => restore(b, false))] : btn(n === 1 ? 'Add it' : `Add all ${n}`, () => restore(b, true)),
       btn('Cancel', () => keepBox.replaceChildren(), 'plain')),
-    here ? h('p', { class: 'small mut', style: 'margin-top:6px' }, 'Copies leave the pieces here as they are. Replacing takes the backup’s notes and settings, and keeps the progress of both.') : '');
+    here ? h('p', { class: 'small mut', style: 'margin-top:6px' }, 'Copies leave the pieces here as they are. Replacing takes the backup’s notes and settings, and keeps the progress of both, also from before a reset here. On a line whose number of measures differs, the backup’s progress is used.') : '');
 }
-// copies: a piece already here comes in beside it under a new id; else it is overwritten and the progress merged (progress.js)
+// a title not used by any piece yet: "X (copy)", then "X (copy 2)"
+const copyTitle = (t) => { const base = (t || 'Untitled piece').slice(0, 68), used = new Set([...pieces.values()].map((p) => p.title)); let n = 1, s = base + ' (copy)'; while (used.has(s)) s = `${base} (copy ${++n})`; return s; };
+// Copies: a piece already here comes in beside it under a new id. Else it is overwritten and the progress of both is kept
+// (progress.js restoreProg); a deleted id stays deleted (tombstones), so such a piece comes back under a new id.
 function restore(b, copies) {
   let added = 0, replaced = 0;
   for (const src of b.pieces) {
     const cur = pieces.get(src.id), prog = b.progs.get(src.id);
     if (cur && !copies && !reading.get(src.id)?.busy.size) {
+      const n = (l) => l?.measures?.length ?? -1, lines = Math.max(cur.lines.length, src.lines.length);
+      const shifted = [...Array(lines).keys()].filter((i) => n(cur.lines[i]) !== n(src.lines[i]));
       put(cur, { ...src, rev: cur.rev }); save(cur);
       ui.undo = ui.undo.filter((u) => u.id !== src.id); moved.forEach((_, k) => k.startsWith(src.id + '.') && moved.delete(k));
       const g = progs.get(src.id);
-      if (prog && g) save(put(g, mergeProg(g, prog))); else if (prog) save(prog);
+      if (g) save(put(g, G.restoreProg(g, prog || { kind: 'prog', id: src.id, m: {}, j: {} }, shifted))); else if (prog) save(prog);
       replaced++;
       continue;
     }
-    const id = cur || gone.has(src.id) ? newId() : src.id; // an id deleted in this session stays deleted
+    const id = cur || gone.has(src.id) ? newId() : src.id;
     fresh.add(id);
-    save({ ...src, id, ...(id !== src.id && cur && { title: (src.title || 'Untitled piece').slice(0, 70) + ' (copy)' }) });
+    save({ ...src, id, ...(id !== src.id && cur && { title: copyTitle(src.title) }) });
     if (prog) save({ ...prog, id });
     added++;
   }
@@ -563,7 +603,7 @@ const COPY = {
   refused: 'Claude declined to read this line.', image_rejected: 'This strip could not be sent.',
 };
 const why = (e) => (e?.code || console.warn('read', e), COPY[e?.code] || 'The connection dropped while reading. Read it again.');
-const stripSrc = (piece, li) => { const b = blobs.get(piece.id + '.' + li); if (b) return (b.url ||= URL.createObjectURL(b)); return piece.lines[li].asset ? '/_blob/' + piece.lines[li].asset : ''; };
+const stripSrc = (piece, li) => { const b = blobs.get(piece.id + '.' + li); if (b) return (b.url ||= URL.createObjectURL(b)); return B.blobSrc(piece.lines[li].asset); };
 
 async function read(piece, only, hint) {
   if (!cap.images) return;
@@ -614,7 +654,7 @@ async function readLine(piece, li, signal, hint) {
     moved.delete(piece.id + '.' + li);
     if (was.length !== line.measures.length) { // ids are positions: line up what can be lined up, else say so
       const fn = G.align(was, line.measures), mine = Object.keys(G.snap(prog, piece.notes, li).m).length;
-      if (fn) shiftMarks(piece, li, fn);
+      if (fn) shiftMarks(piece, li, fn, was.length);
       else if (mine) moved.set(piece.id + '.' + li, [was.length, line.measures.length]);
     }
   }
@@ -636,12 +676,15 @@ async function readLine(piece, li, signal, hint) {
 const remember = (u) => { ui.undo.push(u); if (ui.undo.length > 60) ui.undo.shift(); };
 // lines whose re-reading changed the measure count with no reliable mapping: 'pieceId.li' -> [before, after]
 const moved = new Map();
-// move the progress, joins and coach notes of line li by fn (see progress.js)
-function shiftMarks(piece, li, fn) {
-  const prog = progOf(piece), r = G.remap(prog, piece.notes, li, fn), was = canon([prog.m, prog.j, prog.jp]);
+// Move the progress, joins and coach notes of line li by fn (see progress.js); n: the line's measure count before. Unless no measure
+// moved, the line gets a new layout epoch, so a copy of its progress keyed to the old layout (another device, a late snapshot, the
+// journal) can't merge back in. The notes are on the piece, which the caller saves.
+function shiftMarks(piece, li, fn, n) {
+  if (![...Array(n).keys()].some((i) => fn(i) !== i)) return;
+  const prog = progOf(piece), r = G.remap(prog, piece.notes, li, fn);
   if (piece.notes) piece.notes = r.notes;
-  prog.m = r.m; prog.j = r.j; if (r.jp) prog.jp = r.jp;
-  if (canon([prog.m, prog.j, prog.jp]) !== was) save(prog);
+  Object.assign(prog, { m: r.m, j: r.j, lay: G.relay(prog, li) }, r.jp && { jp: r.jp }, r.ja && { ja: r.ja });
+  save(prog);
 }
 // rests that fill one measure of this meter
 function fill(time) {
@@ -763,11 +806,11 @@ function vCheck(piece) {
     if (i < 0) return;
     const [u] = ui.undo.splice(i, 1), old = ui.sel;
     for (const [k, l] of u.lines) piece.lines[k] = l;
-    if (u.marks) {
-      const prog = progOf(piece), r = G.unsnap(prog, piece.notes, u.li, u.marks), was = canon([prog.m, prog.j, prog.jp]);
-      prog.m = r.m; prog.j = r.j; if (r.jp) prog.jp = r.jp;
+    if (u.marks) { // the line's measures move back: a new layout epoch, as in shiftMarks
+      const prog = progOf(piece), r = G.unsnap(prog, piece.notes, u.li, u.marks);
+      Object.assign(prog, { m: r.m, j: r.j, lay: G.relay(prog, u.li) }, r.jp && { jp: r.jp }, r.ja && { ja: r.ja });
       if (piece.notes) piece.notes = r.notes;
-      if (canon([prog.m, prog.j, prog.jp]) !== was) save(prog);
+      save(prog);
     }
     moved.delete(piece.id + '.' + u.li);
     save(piece);
@@ -797,8 +840,8 @@ function vCheck(piece) {
         h('div', { class: 'scroll' },
           h('select', { id: 'f-time', 'aria-label': 'Meter from here', style: 'width:auto', onchange: (e) => commit(() => { meas().time = e.target.value; if (s.mi === 0) piece.lines[s.li].time = e.target.value; }) }, [...new Set([m.time, '2/4', '3/4', '4/4', '2/2', '3/8', '6/8', '9/8', '12/8', '3/2', '5/4'])].map((t) => h('option', { value: t, selected: t === m.time }, t))),
           h('select', { id: 'f-key', 'aria-label': 'Key signature from here', style: 'width:auto', onchange: (e) => commit(() => { const k = +e.target.value; piece.lines.forEach((l, i) => { if (i > s.li && l.key === m.key) l.key = k; }); if (s.mi === 0) { piece.lines[s.li].key = k; delete meas().key; } else meas().key = k; }, { to: piece.lines.length - 1 }) }, Array.from({ length: 15 }, (_, i) => i - 7).map((k) => h('option', { value: String(k), selected: k === m.key }, k ? `${Math.abs(k)} ${k > 0 ? '♯' : '♭'}` : 'No ♯ or ♭'))),
-          btn('Add measure after', () => commit(() => { piece.lines[s.li].measures.splice(s.mi + 1, 0, { v: [fill(m.time)] }); shiftMarks(piece, s.li, G.insertAt(s.mi + 1)); }, { marks: true })),
-          btn('Delete measure', () => commit(() => { piece.lines[s.li].measures.splice(s.mi, 1); shiftMarks(piece, s.li, G.deleteAt(s.mi)); }, { marks: true })))));
+          btn('Add measure after', () => commit(() => { piece.lines[s.li].measures.splice(s.mi + 1, 0, { v: [fill(m.time)] }); shiftMarks(piece, s.li, G.insertAt(s.mi + 1), piece.lines[s.li].measures.length - 1); }, { marks: true })),
+          btn('Delete measure', () => commit(() => { piece.lines[s.li].measures.splice(s.mi, 1); shiftMarks(piece, s.li, G.deleteAt(s.mi), piece.lines[s.li].measures.length + 1); }, { marks: true })))));
       return;
     }
     const step = (d) => token((t, q) => { const i = 'CDEFGAB'.indexOf(q.step) + d; q.oct += Math.floor(i / 7); q.step = 'CDEFGAB'[(i + 7) % 7]; q.acc = ''; q.string = 0; q.finger = null; });
@@ -867,7 +910,7 @@ function vPiece(piece) {
         sel('Learning order', 's-order', [['start', 'From the start'], ['hard', 'Hardest first']], piece.order, (v) => { piece.order = v; })),
       h('div', { style: 'margin-top:18px' }, h('p', { style: 'font-size:14px;font-weight:600' }, 'Tuning notes'), tuner(piece)),
       xmlOut(piece),
-      h('div', { class: 'row', style: 'margin-top:26px' }, confirmBtn('Reset progress', 'Reset all progress?', () => { const now = Date.now(); save(put(progOf(piece), { kind: 'prog', id: piece.id, m: {}, j: {}, reset: now, last: now })); render(); }), !piece.example && confirmBtn('Delete piece', 'Delete for good?', () => remove(piece)))));
+      h('div', { class: 'row', style: 'margin-top:26px' }, confirmBtn('Reset progress', 'Reset all progress?', () => { const g = progOf(piece), now = G.stamp(g); save(put(g, { kind: 'prog', id: piece.id, m: {}, j: {}, reset: now, last: now, ...(g.lay && { lay: g.lay }) })); render(); }), !piece.example && confirmBtn('Delete piece', 'Delete for good?', () => remove(piece)))));
   function sel(name, id, opts, val, set) { return h('label', {}, name, h('select', { id, onchange: (e) => { set(e.target.value); save(piece); const y = scrollY; render(); scrollTo(0, y); } }, opts.map(([v, t]) => h('option', { value: v, selected: v === val }, t)))); }
 }
 // Six buttons, string 6 to 1: each plays its open string again and again until tapped again (audio.js tuneNote). No microphone
@@ -894,9 +937,9 @@ function confirmBtn(text, ask, fn) {
 }
 async function remove(piece) {
   drop(piece.id);
+  if (cap.col) { put(tomb, mergeGone(tomb, { ids: { [piece.id]: Date.now() } })); save(tomb); flush(G.GONE); } // at once, so no device brings it back
   for (const k of ['piece-' + piece.id, 'prog-' + piece.id]) {
-    clearTimeout(pend.get(k)?.timer); pend.delete(k); unjournal(k, Infinity);
-    if (cap.col) (chain.get(k) || Promise.resolve()).then(() => cap.col.doc(k).delete()).catch(() => saved('The piece could not be deleted. Try again.'));
+    if (cap.col) wipe(cap.col, k).catch(() => saved('The piece could not be deleted. Try again.'));
     else { const d = local.get('docs', {}); delete d[k]; local.set('docs', d); }
   }
   const used = new Set([...pieces.values()].flatMap((p) => p.lines.map((l) => l.asset))); // a copy restored from a backup shares the photos
@@ -974,7 +1017,7 @@ function vPractice(piece) {
     const was = pct;
     if (ok && pct >= 100) return done();
     pct = Math.max(40, Math.min(100, pct + (ok ? 10 : -10)));
-    if (isJoin) { prog.jp = { ...prog.jp, [sec.id]: pct }; prog.last = Date.now(); save(prog); }
+    if (isJoin) joinMark(prog, sec.id, { jp: { ...prog.jp, [sec.id]: pct } });
     else if (isSec) mark(piece, sec, stage(prog, sec) >= 5 && !ok ? { s: 4, p: pct, i: 1 } : { p: pct });
     player.setTempo((piece.tempo * pct) / 100);
     msg = ok ? (pct === 100 ? 'Full tempo. One clean pass and it is learned.' : '') : was === pct ? 'Go back to the slow step for a few passes.' : '';
@@ -982,7 +1025,7 @@ function vPractice(piece) {
   }
   function done() {
     player.stop(); fin = true; // nothing is rated now until a step is chosen again
-    if (isJoin) { prog.j[sec.id] = 1; prog.last = Date.now(); save(prog); }
+    if (isJoin) joinMark(prog, sec.id, { j: { ...prog.j, [sec.id]: 1 } });
     else { const i = st >= 5 ? Math.min(60, Math.round((rec(prog, sec).i || 1) * 2.2)) : 1; mark(piece, sec, { s: 5, p: 100, i, d: day(i) }); }
     const next = tasks(piece).find((t) => !(t.kind === pr.kind && t.i === pr.i));
     say.textContent = isJoin ? 'Joined. These sections now count as one stretch.' : `Learned. It comes back for a refresh ${dayName(rec(prog, sec).d)}.`;

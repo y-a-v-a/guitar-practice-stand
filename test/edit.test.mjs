@@ -159,3 +159,19 @@ test('reading a line again with a different number of measures: lined up when it
   assert.deepEqual(keys((await docsOf(page))['prog-' + id].m), ['3.0', '3.1', '3.2', '3.3']);
   assert.deepEqual(env.errors, []);
 });
+
+test('a capo that comes with a MusicXML import is kept on the new piece when it is 1 to 9, and left out otherwise', async () => {
+  for (const [capo, want] of [[3, 3], [12, undefined], ['2', undefined], [undefined, undefined]]) {
+    page = await env.open('/?mock');
+    await page.waitForSelector('#list .piece');
+    // fromMusicXML as it will be once it reads a capo: the real one, plus that field
+    await page.route((u) => u.pathname === '/musicxml.js' && !u.search, (r) => r.fulfill({ contentType: 'text/javascript', body: `import * as R from './musicxml.js?real'; export * from './musicxml.js?real'; export const fromMusicXML = (s) => ({ ...R.fromMusicXML(s), ...(${JSON.stringify(capo ?? null)} != null && { capo: ${JSON.stringify(capo ?? null)} }) });` }));
+    await page.reload();
+    await page.waitForSelector('#list .piece');
+    await page.setInputFiles('#xmlin', new URL('./fixtures/dance-two-parts.musicxml', import.meta.url).pathname);
+    await waitDocs(page, () => [...window.docs.values()].some((d) => d.title === 'Little dance'));
+    const p = Object.values(await docsOf(page)).find((d) => d.title === 'Little dance');
+    assert.equal(p.capo, want, String(capo));
+    assert.deepEqual(env.errors, []);
+  }
+});

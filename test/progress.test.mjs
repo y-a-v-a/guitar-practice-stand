@@ -1,7 +1,7 @@
 // progress.js: keeping progress, joins and coach notes on the same music when measures move, and merging two devices' progress.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { insertAt, deleteAt, remap, snap, unsnap, align, mergeProg, canon } from '../site/progress.js';
+import { insertAt, deleteAt, remap, snap, unsnap, align, mergeProg, canon, relay, stamp } from '../site/progress.js';
 
 const at = (s, t = 1) => ({ s, at: t });
 const PROG = { kind: 'prog', id: 'p', m: { '0.0': at(5), '0.1': at(4), '0.2': at(3), '1.0': at(2), '1.1': at(1) }, j: { '0.2': 1, '1.0': 1 }, jp: { '0.2': 80 } };
@@ -71,6 +71,76 @@ test('mergeProg: a reset on one device wins over older progress on the other, no
   assert.deepEqual(r2.m, {});
   assert.deepEqual(r2.j, {});
   assert.equal(r2.reset, 50);
+});
+
+// the doc as it is after a line's keys were moved here (app.js shiftMarks)
+const moved = (prog, li, fn, now) => ({ ...prog, ...remap(prog, {}, li, fn), lay: relay(prog, li, now) });
+const pure = ({ notes, ...d }) => d;
+
+test('mergeProg: a measure added on one device is not undone by the old copy of the line', () => {
+  const old = { kind: 'prog', id: 'p', m: { '0.0': at(5, 10), '0.1': at(3, 20), '0.2': at(1, 30), '1.0': at(2, 5) }, j: {}, last: 30 };
+  const added = pure(moved(old, 0, insertAt(1), 100));
+  assert.deepEqual(added.m, { '0.0': at(5, 10), '0.2': at(3, 20), '0.3': at(1, 30), '1.0': at(2, 5) });
+  for (const r of [mergeProg(added, old), mergeProg(old, added)]) assert.deepEqual(r.m, added.m, 'the old copy of line 0 does not come back');
+  // the other device practised line 1 meanwhile on the old copy: that line has the same layout on both, so it is merged as before
+  const other = { ...old, m: { ...old.m, '1.0': at(3, 40) }, last: 40 };
+  assert.deepEqual(mergeProg(added, other).m, { ...added.m, '1.0': at(3, 40) });
+  // a deleted measure does not come back
+  const del = pure(moved(old, 0, deleteAt(1), 100));
+  assert.deepEqual(mergeProg(old, del).m, { '0.0': at(5, 10), '0.1': at(1, 30), '1.0': at(2, 5) });
+  // joins of the line move with it, and a stale join on the vacated key is dropped
+  const withJoin = { ...old, j: { '0.1': 1 }, jp: { '0.2': 80 }, ja: { '0.1': 20, '0.2': 25 } };
+  const dj = pure(moved(withJoin, 0, deleteAt(0), 100));
+  const r = mergeProg(withJoin, dj);
+  assert.deepEqual([r.j, r.jp, r.ja], [{ '0.0': 1 }, { '0.1': 80 }, { '0.0': 20, '0.1': 25 }]);
+  // undo moves the keys back with a newer epoch still, so it wins over the moved copy
+  const back = { ...dj, ...unsnap(dj, {}, 0, snap(withJoin, {}, 0)), lay: relay(dj, 0, 50) };
+  assert.ok(back.lay[0] > dj.lay[0], 'an epoch only goes up, even with a clock that is behind');
+  assert.deepEqual(pure(mergeProg(dj, back)).m, withJoin.m);
+});
+
+test('mergeProg: equal times are broken on the entry itself, so merging a merged copy again changes nothing', () => {
+  const a = { kind: 'prog', id: 'p', m: { '0.0': at(3, 10), '0.1': at(3, 10) }, j: {}, last: 10 };
+  const b = { kind: 'prog', id: 'p', m: { '0.1': at(0, 10) }, j: {}, jp: { '0.1': 70 }, last: 10 };
+  const ab = mergeProg(a, b);
+  assert.equal(canon(mergeProg(a, ab)), canon(ab));
+  assert.equal(canon(mergeProg(b, ab)), canon(ab));
+  assert.equal(canon(mergeProg(b, a)), canon(ab));
+});
+
+test('stamp: a mark made after a reset seen here is newer than the reset, even on a clock that is behind', () => {
+  assert.equal(stamp({ reset: 5000 }, 1000), 5001);
+  assert.equal(stamp({}, 1000), 1000);
+  const reset = { kind: 'prog', id: 'p', m: {}, j: {}, reset: 5000, last: 5000 };
+  const late = { ...reset, m: { '0.0': at(1, stamp(reset, 1000)) }, last: stamp(reset, 1000) };
+  assert.deepEqual(mergeProg(reset, late).m, late.m);
+});
+
+// a small seeded generator of prog docs: marks, joins with and without times, resets, layout epochs, all over a few lines
+function rng(seed) { let x = seed >>> 0; return () => ((x = (x * 1664525 + 1013904223) >>> 0) / 2 ** 32); }
+function gen(r) {
+  const n = (k) => Math.floor(r() * k), maybe = (p) => r() < p, key = () => `${n(3)}.${n(4)}`, t = () => n(8) * 10;
+  const d = { kind: 'prog', id: 'p', m: {}, j: {} };
+  for (let i = n(6); i--;) d.m[key()] = { s: n(6), ...(maybe(0.9) && { at: t() }), ...(maybe(0.3) && { p: 40 + n(7) * 10 }) };
+  for (let i = n(3); i--;) d.j[key()] = 1;
+  if (maybe(0.5)) { d.jp = {}; for (let i = n(3); i--;) d.jp[key()] = 40 + n(7) * 10; }
+  if (maybe(0.5)) { d.ja = {}; for (const k of [...Object.keys(d.j), ...Object.keys(d.jp || {})]) if (maybe(0.7)) d.ja[k] = t(); }
+  if (maybe(0.4)) { d.lay = {}; for (let li = 0; li < 3; li++) if (maybe(0.5)) d.lay[li] = n(3) * 50; }
+  if (maybe(0.7)) d.last = t();
+  if (maybe(0.3)) d.reset = t();
+  if (maybe(0.5)) d.rev = n(100);
+  return d;
+}
+
+test('mergeProg is commutative, associative and idempotent over generated docs', () => {
+  const r = rng(7);
+  for (let i = 0; i < 3000; i++) {
+    const [a, b, c] = [gen(r), gen(r), gen(r)], ab = mergeProg(a, b), msg = JSON.stringify({ a, b, c });
+    assert.equal(canon(ab), canon(mergeProg(b, a)), 'commutative ' + msg);
+    assert.equal(canon(mergeProg(a, ab)), canon(ab), 'idempotent ' + msg);
+    assert.equal(canon(mergeProg(ab, ab)), canon(ab), 'idempotent on itself ' + msg);
+    assert.equal(canon(mergeProg(ab, c)), canon(mergeProg(a, mergeProg(b, c))), 'associative ' + msg);
+  }
 });
 
 test('canon ignores key order', () => {
