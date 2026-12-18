@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { serve } from '../tools/serve.mjs';
 
-const PORT = 5199, PHOTO = new URL('./fixtures/score.jpg', import.meta.url).pathname;
-let server, browser, page, errors;
+const PHOTO = new URL('./fixtures/score.jpg', import.meta.url).pathname;
+let server, browser, page, errors, PORT;
 
-before(async () => { server = await serve(PORT); browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined }); });
+before(async () => { server = await serve(0); PORT = server.address().port; browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined }); });
 after(async () => { await browser?.close(); server?.closeAllConnections(); server?.close(); });
 const open = async (path = '/?mock') => {
   await page?.close();
@@ -40,6 +40,8 @@ test('reading stops at a rate limit and continues where it left off', async () =
 
 test('tapping a note corrects it, and undo puts it back', async () => {
   const first = () => page.evaluate(() => [...window.docs.values()].find((d) => d.kind === 'piece').lines[0].measures[0].v[0]);
+  // saving is debounced, so wait until the piece has reached storage
+  await page.waitForFunction(() => [...window.docs.values()].some((d) => d.kind === 'piece' && d.lines.every((l) => l.state === 'done')));
   const was = await first();
   await page.locator('.hit').first().click({ force: true });
   await page.click('#edit button[aria-label="One step up"]');
