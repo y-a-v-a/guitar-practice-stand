@@ -4,6 +4,10 @@ A web app for learning short classical guitar pieces. Photograph a score, Claude
 
 It runs as a [claude.ai artifact](https://claude.ai): the artifact host provides storage, photo assets and the calls to Claude. It is made for a phone, and works on a desktop browser too.
 
+![Home: start from a photo or a MusicXML file, with your pieces below](docs/home.png)
+
+![A piece: the rosette fills in as sections are learned, with today's section to practise](docs/piece.png)
+
 ## What it does
 
 - **Reads a score from a photo.** The page is straightened, cut into one strip per line, and each line is read by Claude. You check every line against the photo and correct it.
