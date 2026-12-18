@@ -104,3 +104,13 @@ test('the capo is kept with the piece, and the whole piece plays its repeats', a
   assert.deepEqual(played, ['5', '7', '5', '8', '10']); // A B A C D, frets counted from the capo
   assert.deepEqual(errors, []);
 });
+
+test('the home text and the photo picker agree: up to four pages', async () => {
+  await open();
+  assert.match(await page.innerText('#home'), /up to four pages/);
+  await page.waitForSelector('#list .piece');
+  await page.setInputFiles('#pick', [PHOTO, PHOTO, PHOTO, PHOTO, PHOTO]);
+  await page.waitForFunction(() => document.querySelectorAll('.page').length === 4 && !document.body.textContent.includes('Straightening'), null, { timeout: 30000 });
+  assert.equal(await page.locator('button:text-is("Photograph next page")').count(), 0);
+  assert.deepEqual(errors, []);
+});

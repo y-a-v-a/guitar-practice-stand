@@ -455,11 +455,13 @@ function fingers(slices) {
 // |: starts a repeat, :| ends one, :|: does both, |:| repeats one measure. A :| without |: goes back to the
 // first full measure, or to just after the previous repeat. Each repeat plays twice; the second time skips
 // the 1st ending. Repeats nest: an inner one plays twice on each pass of the outer one. Every :| jumps once per
-// pass of the repeat around it, and the result is capped, so bad input can't loop.
+// pass of the repeat around it, and the result is capped, so bad input can't loop: at most PLAYS times the measures,
+// which lets repeats nest four deep (a measure inside all four plays 2^4 times).
+export const PLAYS = 16;
 export function unroll(ms) {
   const out = [], open = []; // open: the repeats started and not yet ended, innermost last: {at, back}
   let base = { at: Math.max(0, ms.findIndex((m) => !m.pickup)), back: false }; // where a :| without |: goes back to
-  for (let i = 0, steps = 0; i < ms.length && out.length < ms.length * 4 && steps < ms.length * 8; steps++) {
+  for (let i = 0, steps = 0; i < ms.length && out.length < ms.length * PLAYS && steps < ms.length * PLAYS * 2; steps++) {
     const m = ms[i], bar = m.bar || '';
     if (/^\|:/.test(bar) && open.at(-1)?.at !== i) open.push({ at: i, back: false });
     const r = open.at(-1) || base;

@@ -319,3 +319,41 @@ test('a capo is exported in the staff details and read back', () => {
   const odd = fromMusicXML(xml.replace('<capo>3</capo>', '<capo>14</capo>'));
   assert.deepEqual(['capo' in odd, odd.warnings], [false, ['The capo in the file is out of reach and was left out.']]);
 });
+
+test('the capo is read only from the imported part, not from another instrument\'s', () => {
+  const capo = (c) => `<attributes><staff-details><capo>${c}</capo></staff-details></attributes>`;
+  const two = (p1, p2) => score(p1 + note('C', 4)).replace('</part-list>', '<score-part id="P2"><part-name>Second guitar</part-name></score-part></part-list>')
+    .replace('</part></score-partwise>', `</part><part id="P2"><measure number="1"><attributes><divisions>1</divisions><clef><sign>G</sign><line>2</line></clef></attributes>${p2}${note('E', 4)}</measure></part></score-partwise>`);
+  const a = fromMusicXML(two('', capo(5)));
+  assert.equal('capo' in a, false);
+  assert.ok(a.warnings.includes('Only the first part with notes was imported.'));
+  assert.equal(fromMusicXML(two(capo(2), capo(5))).capo, 2);
+  // a second staff in the same part that isn't notation or tab (a piano left hand, say) doesn't count either
+  assert.equal('capo' in fromMusicXML(score('<attributes><staff-details number="3"><capo>4</capo></staff-details></attributes>' + note('C', 4))), false);
+  assert.equal(fromMusicXML(score('<attributes><staff-details number="1"><capo>4</capo></staff-details></attributes>' + note('C', 4))).capo, 4);
+});
+
+test('a DOCTYPE subset with ]> inside a comment or a quoted string still reads', () => {
+  const plain = score(note('C', 4));
+  // what follows a ]> cut short would open an element around the score
+  for (const sub of ['<!-- ]> -->', '<!-- ]> <old-header> -->', '<!ENTITY x "a]> <b">', "<!ENTITY y 'it]> <s'>", '<?pi ]> <c ?>', '<!-- \' --><!ENTITY z "q">']) {
+    const r = fromMusicXML(`<?xml version="1.0"?><!DOCTYPE score-partwise [${sub}]>${plain}`);
+    assert.equal(r.lines.length, 1, sub);
+    assert.deepEqual(r.warnings, [], sub);
+  }
+  // unclosed comments and quotes in the subset, and many of them, stay fast
+  for (const xml of ['<!DOCTYPE x [' + '<!--'.repeat(60000), '<!DOCTYPE x [' + '"]'.repeat(120000), '<!DOCTYPE x [' + '<!-- -->"a"'.repeat(30000)]) {
+    const t0 = performance.now(), r = fromMusicXML(xml);
+    assert.ok(performance.now() - t0 < 300);
+    assert.ok(r.warnings.length);
+  }
+});
+
+test('.mxl errors are worded for the player and marked so the app shows them', async () => {
+  const score = readFileSync(fixture('study-tab.musicxml'));
+  const broken = zip([{ name: 'score.musicxml', data: score, method: 8 }]);
+  broken.fill(0x55, 40, 200); // inside the packed data
+  for (const [buf, want] of [[broken, /damaged/], [new Uint8Array([0x50, 0x4b, 1, 2]), /damaged/], [zip([{ name: 'readme.txt', data: Buffer.from('x'), method: 0 }]), /no score/], [zip([{ name: 'a.xml', data: score, method: 12 }]), /packed in a way/]]) {
+    await assert.rejects(readScore(buf), (e) => e.code === 'mxl' && want.test(e.message));
+  }
+});

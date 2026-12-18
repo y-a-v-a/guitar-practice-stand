@@ -1,7 +1,7 @@
 // progress.js: keeping progress, joins and coach notes on the same music when measures move, and merging two devices' progress.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { insertAt, deleteAt, remap, snap, unsnap, align, mergeProg, canon, relay, stamp } from '../site/progress.js';
+import { insertAt, deleteAt, remap, snap, unsnap, align, mergeProg, canon, relay, stamp, times } from '../site/progress.js';
 
 const at = (s, t = 1) => ({ s, at: t });
 const PROG = { kind: 'prog', id: 'p', m: { '0.0': at(5), '0.1': at(4), '0.2': at(3), '1.0': at(2), '1.1': at(1) }, j: { '0.2': 1, '1.0': 1 }, jp: { '0.2': 80 } };
@@ -114,6 +114,22 @@ test('stamp: a mark made after a reset seen here is newer than the reset, even o
   const reset = { kind: 'prog', id: 'p', m: {}, j: {}, reset: 5000, last: 5000 };
   const late = { ...reset, m: { '0.0': at(1, stamp(reset, 1000)) }, last: stamp(reset, 1000) };
   assert.deepEqual(mergeProg(reset, late).m, late.m);
+});
+
+test('stamp: a new mark is newer than the doc\'s last and the entries it replaces, so a clock behind can\'t lose it', () => {
+  assert.equal(stamp({ last: 9000 }, 1000), 9001);
+  assert.equal(stamp({}, 1000, [7000, undefined, 3000]), 7001);
+  assert.equal(stamp({ last: 10 }, 1000, [10]), 1000);
+  // the other device marked p:90 at 9000; this one, its clock at 1000, marks p:100 over it
+  const there = { kind: 'prog', id: 'p', m: { '0.0': { s: 4, p: 90, at: 9000 } }, j: {}, last: 9000 };
+  const t = stamp(there, 1000, [there.m['0.0'].at]), here = { ...there, m: { '0.0': { s: 4, p: 100, at: t } }, last: t };
+  assert.equal(mergeProg(there, here).m['0.0'].p, 100);
+  assert.equal(mergeProg(here, there).m['0.0'].p, 100);
+  // a reset is newer than every measure and join time in the doc, so it drops them all
+  const odd = { kind: 'prog', id: 'p', m: { '0.0': { s: 5, at: 9500 } }, j: { '0.1': 1 }, ja: { '0.1': 9800 }, last: 10 };
+  const r = stamp(odd, 1000, times(odd)), wiped = { kind: 'prog', id: 'p', m: {}, j: {}, reset: r, last: r };
+  assert.equal(r, 9801);
+  assert.deepEqual([mergeProg(odd, wiped).m, mergeProg(odd, wiped).j], [{}, {}]);
 });
 
 // a small seeded generator of prog docs: marks, joins with and without times, resets, layout epochs, all over a few lines

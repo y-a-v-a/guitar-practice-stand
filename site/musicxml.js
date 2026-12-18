@@ -130,7 +130,16 @@ export function parseXML(text) {
     if (s.startsWith('<!', i)) { // a DOCTYPE, its internal subset in [ ] skipped whole, or another declaration
       let j = i + 2;
       while (j < n && s[j] !== '>' && s[j] !== '[') j++;
-      if (s[j] === '[') j = to('>', to(']', j));
+      if (s[j] === '[') { // to its ], past comments, processing instructions and quoted strings, which may hold ] or >
+        for (j++; j < n && s[j] !== ']';) {
+          const c = s[j];
+          if (c === '<' && s.startsWith('<!--', j)) j = to('-->', j + 4) + 3;
+          else if (c === '<' && s[j + 1] === '?') j = to('?>', j + 2) + 2;
+          else if ((c === '"' || c === "'") && j < lastQ[c]) j = s.indexOf(c, j + 1) + 1;
+          else j++;
+        }
+        j = to('>', j);
+      }
       i = j + 1;
       continue;
     }
@@ -267,13 +276,15 @@ function read(text, out, say) {
   if (music.length > 1) say('Only the first part with notes was imported.');
 
   // string numbers from any tablature staff, by measure, time and pitch
+  // The capo only from the imported part's notation or tab staff, or from a part of tab alone when no other part has notes.
   const strings = new Map(), tuning = [];
   for (const p of parts) {
     const { tab } = mainStaff(p), all = !mainStaff(p).staff;
+    const capoHere = (sd) => (p === part ? !sd.a.number || sd.a.number === S || tab.has(sd.a.number) : all && music.length === 1);
     walk(p, ({ kind, e, mi, t }) => {
       if (kind === 'attributes') for (const sd of kids(e, 'staff-details')) {
         for (const st of kids(sd, 'staff-tuning')) { const step = val(st, 'tuning-step').toUpperCase(); if (step in SEMI) tuning[+st.a.line || 0] = (num(st, 'tuning-octave') + 1) * 12 + SEMI[step] + Math.round(num(st, 'tuning-alter') || 0); }
-        const c = num(sd, 'capo');
+        const c = capoHere(sd) ? num(sd, 'capo') : null;
         if (c != null && out.capo == null) { if (M.capoOf({ capo: c })) out.capo = c; else if (c) say('The capo in the file is out of reach and was left out.'); }
       }
       if (kind !== 'note' || !(all || tab.has(staffOf(e)))) return;
@@ -477,13 +488,15 @@ const text = (b) => new TextDecoder(b[0] === 0xff && b[1] === 0xfe ? 'utf-16le' 
 
 export const UNZIPPED = 20e6; // the most an .mxl entry may unpack to; a real score is well under 2 MB
 
+// Its errors carry code 'mxl' and a message to show as it is.
+const fail = (t) => Object.assign(new Error(t), { code: 'mxl' });
 export async function readScore(buf) {
   const b = new Uint8Array(buf);
   if (b[0] !== 0x50 || b[1] !== 0x4b) return text(b);
-  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), files = new Map(), bad = () => new Error('The .mxl file is damaged.');
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), files = new Map(), bad = () => fail('The .mxl file is damaged.');
   let e = b.length - 22;
   while (e > 0 && e > b.length - 65600 && dv.getUint32(e, true) !== 0x06054b50) e--;
-  if (e < 0 || dv.getUint32(e, true) !== 0x06054b50) throw new Error('not a zip file');
+  if (e < 0 || dv.getUint32(e, true) !== 0x06054b50) throw bad();
   for (let i = 0, p = dv.getUint32(e + 16, true), n = dv.getUint16(e + 10, true); i < n && p + 46 <= b.length && dv.getUint32(p, true) === 0x02014b50; i++) {
     const nl = dv.getUint16(p + 28, true);
     files.set(text(b.subarray(p + 46, p + 46 + nl)), { method: dv.getUint16(p + 10, true), size: dv.getUint32(p + 20, true), at: dv.getUint32(p + 42, true) });
@@ -496,21 +509,23 @@ export async function readScore(buf) {
     if (s + f.size > b.length) throw bad();
     const raw = b.subarray(s, s + f.size);
     if (f.method === 0) return raw;
-    if (f.method !== 8) throw new Error('unknown compression');
+    if (f.method !== 8) throw fail('The .mxl file is packed in a way this app can’t open.');
     // unpacked a piece at a time, and given up past UNZIPPED bytes, so a small file can't fill the memory
     const r = new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader(), parts = [];
     let got = 0;
-    for (let x; !(x = await r.read()).done;) {
-      got += x.value.length;
-      if (got > UNZIPPED) { r.cancel().catch(() => {}); throw new Error('The score in this .mxl file is too large.'); }
-      parts.push(x.value);
-    }
+    try {
+      for (let x; !(x = await r.read()).done;) {
+        got += x.value.length;
+        if (got > UNZIPPED) { r.cancel().catch(() => {}); throw fail('The score in this .mxl file is too large.'); }
+        parts.push(x.value);
+      }
+    } catch (err) { throw err?.code === 'mxl' ? err : bad(); } // the packed data itself is broken
     const out = new Uint8Array(got);
     parts.reduce((at, p) => (out.set(p, at), at + p.length), 0);
     return out;
   };
   const box = files.has('META-INF/container.xml') ? text(await get('META-INF/container.xml')) : '', path = /full-path\s*=\s*["']([^"']+)/.exec(box)?.[1];
   const main = path && files.has(path) ? path : [...files.keys()].find((k) => !k.startsWith('META-INF') && /\.(xml|musicxml)$/i.test(k));
-  if (!main) throw new Error('no score in the zip file');
+  if (!main) throw fail('There is no score in this .mxl file.');
   return text(await get(main));
 }

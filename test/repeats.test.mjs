@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assignTab, formatToken, parseToken, resolve, sections, unroll } from '../site/music.js';
+import { assignTab, formatToken, parseToken, resolve, sections, unroll, PLAYS } from '../site/music.js';
 
 const arp = (mel, b, g) => mel.map((n) => `${n}:8t ${b}:8t ${g}:8t`).join(' ');
 const ROMANCE = [{ key: 1, time: '3/4', measures: [
@@ -52,17 +52,21 @@ test('malformed repeats end and never throw', () => {
   assert.deepEqual(unroll([]), []);
   const many = Array.from({ length: 60 }, (_, i) => ({ id: i, bar: ['|:', ':|', ':|:', '|:|', '||', ''][i % 6], end: i % 4 === 1 ? 1 : i % 7 === 2 ? 2 : 0 }));
   assert.ok(unroll(many).length <= 120);
-  // starts nested deeper and deeper, then as many ends: capped at four times the measures, every measure kept in order once at least
+  // starts nested deeper and deeper, then as many ends: capped at PLAYS times the measures, every measure kept in order once at least
   const deep = bars(Array.from({ length: 40 }, (_, i) => (i < 20 ? '|:' : '') + String.fromCharCode(97 + (i % 26)) + (i >= 20 ? ':|' : '')).join(' '));
   const got = unroll(deep);
-  assert.ok(got.length <= 160 && got.length >= 40);
+  assert.equal(PLAYS, 16);
+  assert.ok(got.length <= 40 * PLAYS && got.length >= 40);
   assert.deepEqual(got.slice(0, 21), deep.slice(0, 21));
   // random bars and endings never hang or throw
   const r = ((s) => () => ((s = (s * 16807) % 2147483647) / 2147483647))(5);
   for (let k = 0; k < 300; k++) {
     const ms = Array.from({ length: 1 + Math.floor(r() * 30) }, (_, i) => ({ id: i, bar: ['|:', ':|', ':|:', '|:|', '||', '', '', ''][Math.floor(r() * 8)], end: [0, 0, 1, 2][Math.floor(r() * 4)], pickup: i === 0 && r() < 0.2 }));
-    assert.ok(unroll(ms).length <= ms.length * 4);
+    assert.ok(unroll(ms).length <= ms.length * PLAYS);
   }
+  // a thousand nested starts and ends: still capped, and quick
+  const t0 = performance.now(), huge = bars(Array.from({ length: 1000 }, (_, i) => (i < 500 ? '|:' : '') + 'a' + (i >= 500 ? ':|' : '')).join(' '));
+  assert.ok(unroll(huge).length <= 1000 * PLAYS && performance.now() - t0 < 500);
 });
 
 test('nested repeats: the inner one plays twice on each pass of the outer one', () => {
@@ -73,6 +77,13 @@ test('nested repeats: the inner one plays twice on each pass of the outer one', 
   assert.equal(order('|:a |:b:| [1c:| [2d'), 'abbcabbd');
   // after a nested repeat, a :| without |: still goes back to just after it
   assert.equal(order('|:a |:b:| c:| d e:| f'), 'abbcabbcdedef');
+});
+
+test('repeats nested three and four deep play in full', () => {
+  const three = 'abcdecdefbcdecdefg';
+  assert.equal(order('|:a |:b |:c d e:| f:| g:| h'), three + three + 'h'); // 37 measures from 8
+  const inner = 'cddecdde', mid = 'b' + inner + 'f', outer = 'a' + mid + mid + 'g';
+  assert.equal(order('|:a |:b |:c |:d:| e:| f:| g:| h'), outer + outer + 'h'); // 45 from 8
 });
 
 test('a capo takes frets away at the top', () => {

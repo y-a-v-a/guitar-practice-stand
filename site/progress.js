@@ -47,8 +47,11 @@ export function unsnap(prog, notes, li, s) {
 }
 // The layout epochs with line li's bumped: its keys were moved, so on merge they win over copies keyed to the old layout.
 export const relay = (prog, li, now = Date.now()) => ({ ...prog?.lay, [li]: Math.max(now, (prog?.lay?.[li] || 0) + 1) });
-// a time for a new mark or join that a reset seen here can't drop, even when this device's clock is behind
-export const stamp = (prog, now = Date.now()) => Math.max(now, (prog?.reset || 0) + 1);
+// A time for a new mark, join or reset: newer than the reset, the doc's `last` and every time in `over` (the entries it replaces),
+// even when this device's clock is behind, so it can't tie with or lose to them in mergeProg.
+export const stamp = (prog, now = Date.now(), over = []) => over.reduce((a, t) => Math.max(a, (typeof t === 'number' ? t : 0) + 1), Math.max(now, (prog?.reset || 0) + 1, (prog?.last || 0) + 1));
+// every time in a prog doc a reset has to be newer than: its measures' and joins' times
+export const times = (prog) => [...Object.values(prog?.m || {}).map((v) => v?.at), ...Object.values(prog?.ja || {})];
 
 // A line read again: if the new measures are the old ones with some added or removed in one place, the rest is matched up.
 // Otherwise there is no reliable mapping and this gives null.

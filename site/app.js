@@ -129,7 +129,7 @@ function replay(changed) {
     if (!map || gone.has(d.id) || (!cur && (map === pieces ? !novel.has(d.id) : !pieces.has(d.id)))) { unjournal(k, Infinity); continue; }
     if (!cur && map === pieces) fresh.add(d.id);
     const next = !cur ? d : d.kind === 'prog' ? mergeProg(cur, d) : (d.rev || 0) > (cur.rev || 0) ? d : cur;
-    if (cur && canon(next) === canon(cur)) { unjournal(k, Infinity); continue; }
+    if (cur && canon(next) === canon(cur) && !fresh.has(d.id)) { unjournal(k, Infinity); continue; } // still fresh: only in a cached snapshot, not on the server
     if (cur) put(cur, next); else map.set(d.id, next);
     save(map.get(d.id));
     changed?.add(d.id);
@@ -167,6 +167,8 @@ async function connect() {
   const uid = db && user ? await user.id().catch(() => null) : null;
   if (!uid) return offline();
   cap.uid = uid;
+  // pieces journaled before they were ever written: a cached snapshot may show them, the server's won't, and that is no delete
+  if (journal?.uid === uid) for (const id of journal.fresh || []) fresh.add(id);
   const col = db.collection('data/users/' + uid);
   let first = true, replayed = false;
   const slow = setTimeout(() => { if (first) saved('Still loading your saved pieces.'); }, 10000);
@@ -192,7 +194,7 @@ async function connect() {
         if (!same(next, body) && !pend.has(d.id)) save(cur); // this copy knows more: send it back
         continue;
       }
-      if (map === pieces) fresh.delete(body.id);
+      if (map === pieces && !snap.metadata.fromCache) fresh.delete(body.id); // on the server now
       if (pend.has(d.id) || (map === pieces && reading.get(body.id)?.busy.size) || (cur && canon(cur) === canon(body))) continue;
       if (cur) put(cur, body); else map.set(body.id, body);
       changed.add(body.id);
@@ -254,13 +256,13 @@ function look(piece) {
 const rec = (prog, sec) => prog.m[sec.ms.find((m) => !m.pickup)?.id ?? sec.id] || {};
 const stage = (prog, sec) => Math.min(...sec.ms.map((m) => prog.m[m.id]?.s || 0));
 const mark = (piece, sec, patch) => {
-  const prog = progOf(piece), at = G.stamp(prog);
+  const prog = progOf(piece), at = G.stamp(prog, Date.now(), sec.ms.map((m) => prog.m[m.id]?.at));
   for (const m of sec.ms) prog.m[m.id] = { ...prog.m[m.id], ...patch, at };
   prog.last = at;
   save(prog);
 };
 // a join done or practised: its time goes in ja, so the merge can tell which device's copy is newer
-const joinMark = (prog, id, patch) => { const at = G.stamp(prog); Object.assign(prog, patch); prog.ja = { ...prog.ja, [id]: at }; prog.last = at; save(prog); };
+const joinMark = (prog, id, patch) => { const at = G.stamp(prog, Date.now(), [prog.ja?.[id]]); Object.assign(prog, patch); prog.ja = { ...prog.ja, [id]: at }; prog.last = at; save(prog); };
 const STEPS = ['Listen', 'Find', 'Voices', 'Slow', 'Tempo'];
 function status(prog, sec) {
   const s = stage(prog, sec), r = rec(prog, sec);
@@ -291,7 +293,7 @@ const player = new A.Player();
 const go = (view, id) => { const to = view === 'home' ? 'library' : view === 'scan' ? 'scan' : `${view}-${id}`; if (location.hash === '#' + to) route(); else location.hash = to; };
 function route() {
   const m = /^#(piece|practice|check)-([a-z0-9]+)$/.exec(location.hash);
-  player.stop(); clearTimeout(later);
+  player.stop(); clearTimeout(later); untune(); ui.tune = false;
   if (m && pieces.has(m[2])) { ui.view = m[1]; ui.id = m[2]; }
   else if (location.hash === '#scan' && ui.scan) ui.view = 'scan';
   else { ui.view = 'home'; ui.id = null; }
@@ -305,7 +307,7 @@ $('back').onclick = () => (ui.view === 'practice' || ui.view === 'check' ? go('p
 
 let cleanup = () => {};
 function render() {
-  cleanup(); cleanup = () => {}; untune();
+  cleanup(); cleanup = () => {}; // a tuning note goes on: it is stopped by leaving the view or by a tap, not by a redraw
   if (ui.view !== 'home' && ui.view !== 'scan' && !pieces.has(ui.id)) { ui.view = 'home'; ui.id = null; history.replaceState(null, '', '#library'); } // deleted meanwhile
   const home = ui.view === 'home', p = pieces.get(ui.id);
   $('home').hidden = !home; $('main').hidden = home; $('back').hidden = home;
@@ -387,7 +389,9 @@ function vScan() {
 
   function pageView(p, pi) {
     const box = h('div', { class: 'page' }, h('img', { src: p.url, alt: `Page ${pi + 1}` }));
+    let add = null; // at most B.LINES_PAGE lines a page, so a piece stays within what a backup keeps
     const draw = () => {
+      if (add) add.disabled = p.bands.length >= B.LINES_PAGE;
       box.querySelectorAll('.band').forEach((b) => b.remove());
       p.bands.sort((a, b) => a.y0 - b.y0).forEach((b, i) => {
         const e = h('div', { class: 'band' }, h('b', {}, i + 1), btn('Remove', () => { p.bands.splice(p.bands.indexOf(b), 1); draw(); count(); }), h('i', { class: 'a' }), h('i', { class: 'z' }));
@@ -408,13 +412,14 @@ function vScan() {
     draw();
     return h('div', { style: 'margin-top:16px' },
       h('div', { class: 'row' }, h('h3', { class: 'grow' }, `Page ${pi + 1}`),
-        btn('Add a line', () => {
+        (add = btn('Add a line', () => {
+          if (p.bands.length >= B.LINES_PAGE) return;
           const edges = [0, ...p.bands.flatMap((b) => [b.y0, b.y1]), 1];
           let best = [0.4, 0.55], size = -1;
           for (let i = 0; i < edges.length; i += 2) if (edges[i + 1] - edges[i] > size) { size = edges[i + 1] - edges[i]; best = [edges[i], edges[i + 1]]; }
           const mid = (best[0] + best[1]) / 2, half = Math.max(0.04, Math.min(0.08, size / 2));
           p.bands.push({ y0: Math.max(0, mid - half), y1: Math.min(1, mid + half) }); draw(); count();
-        }),
+        }, '', { disabled: p.bands.length >= B.LINES_PAGE })),
         btn('Rotate', async (e) => { e.target.disabled = true; sc.pages[pi] = await prep(P.turn(p.page, 90)); render(); }),
         btn('Delete', () => { sc.pages.splice(pi, 1); sc.pages.length ? render() : (ui.scan = null, go('home')); })),
       !p.bands.length && h('p', { class: 'flag' }, 'No staves found here. Add the lines by hand, or retake the photo flat and in even light.'), box);
@@ -485,8 +490,9 @@ $('xmlin').onchange = async (e) => {
   e.target.value = '';
   if (!f) return;
   say('');
+  if (f.size >= 8e6) return say('That file is too large to import: a MusicXML score is well under 8 MB.');
   let r = null;
-  try { if (f.size < 8e6) r =X.fromMusicXML(await X.readScore(await f.arrayBuffer())); } catch (err) { console.warn('import', err); }
+  try { r = X.fromMusicXML(await X.readScore(await f.arrayBuffer())); } catch (err) { console.warn('import', err); if (err?.code === 'mxl') return say(err.message); }
   if (!r?.lines.length) return say(`${r?.warnings[0] || 'That file could not be opened.'} Choose a MusicXML file: .musicxml, .xml or .mxl.`);
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
   const piece = { kind: 'piece', id, title: r.title || f.name.replace(/\.(musicxml|xml|mxl)$/i, '').slice(0, 80), composer: r.composer, tempo: r.tempo, tuning: r.tuning, size: 0, order: 'start', created: Date.now(), lines: r.lines, ...(M.capoOf(r) && { capo: M.capoOf(r) }) };
@@ -560,6 +566,10 @@ function restoreAsk(text) {
   if (loading) return fail('Your pieces are still loading. Try again in a moment.');
   const n = b.pieces.length, here = b.pieces.filter((p) => pieces.has(p.id)).length;
   keepSay(h('p', { role: 'status' }, `${pl(n, 'piece')}: ${n - here} new, ${here} already here.${b.skipped ? ` ${pl(b.skipped, 'other piece')} could not be used.` : ''}`),
+    // more than this app keeps: said before anything is written, so the player can keep the copy here instead
+    b.cuts.length > 0 && h('div', { id: 'bakcut', style: 'margin-top:6px' }, h('p', { class: 'flag' }, `Too long for this app, so this would be cut short:`),
+      b.cuts.slice(0, 5).map((c) => h('p', { class: 'flag small' }, `${c.title || 'Untitled piece'}: ${c.what.slice(0, 4).join('; ')}${c.what.length > 4 ? `; and ${pl(c.what.length - 4, 'more place')}` : ''}.`)),
+      b.cuts.length > 5 && h('p', { class: 'flag small' }, `And ${pl(b.cuts.length - 5, 'more piece')}.`)),
     h('p', { class: 'small mut', style: 'margin-top:4px' }, 'Photos come back only if the backup was made in this same page.'),
     h('div', { class: 'row', style: 'margin-top:10px' },
       here ? [btn('Add as copies', () => restore(b, true)), btn('Replace the ones already here', () => restore(b, false))] : btn(n === 1 ? 'Add it' : `Add all ${n}`, () => restore(b, true)),
@@ -610,7 +620,8 @@ async function read(piece, only, hint) {
   const run = reading.get(piece.id) || { busy: new Set(), ctl: new AbortController(), halt: '' };
   run.halt = '';
   reading.set(piece.id, run);
-  const todo = only != null ? [only] : piece.lines.map((l, i) => (l.state !== 'done' && !run.busy.has(i) ? i : -1)).filter((i) => i >= 0);
+  // a line whose strip is neither on this page nor stored (it didn't upload before a reload) can't be read: skipped, the check view says why
+  const todo = only != null ? [only] : piece.lines.map((l, i) => (l.state !== 'done' && !run.busy.has(i) && stripSrc(piece, i) ? i : -1)).filter((i) => i >= 0);
   const work = async () => {
     while (todo.length && !run.halt && !gone.has(piece.id)) {
       const li = todo.shift();
@@ -640,6 +651,7 @@ async function readLine(piece, li, signal, hint) {
   if (!src) throw { code: 'image_rejected' };
   const room = cap.images, first = li === 0 && !piece.title && tops.has(piece.id);
   const [whole, ...parts] = [...(await P.closeUps(src, 1)), ...(room >= 3 ? await P.closeUps(src, 2) : [])];
+  if (gone.has(piece.id) || signal?.aborted) throw { code: 'cancelled' }; // deleted while the strip loaded: no call spent
   const images = [whole, ...parts], withTop = first && room > images.length;
   if (withTop) images.push(tops.get(piece.id));
   const before = piece.lines.slice(0, li).findLast?.((l) => l.measures), time = before ? M.resolve([...piece.lines.slice(0, li)], piece.tuning).at(-1)?.time : null;
@@ -703,8 +715,8 @@ let lineChanged = () => {};
 
 function vCheck(piece) {
   const top = h('div', {}), host = h('div', {}), edit = h('div', { id: 'edit', hidden: true }), cells = [], sheets = [];
-  const title = h('input', { id: 'f-title', value: piece.title, placeholder: 'Title', onchange: (e) => { piece.title = e.target.value.trim(); $('where').textContent = piece.title || 'Untitled piece'; save(piece); } });
-  const comp = h('input', { id: 'f-comp', value: piece.composer, onchange: (e) => { piece.composer = e.target.value.trim(); save(piece); } });
+  const title = h('input', { id: 'f-title', value: piece.title, placeholder: 'Title', maxlength: String(B.CAP.title), onchange: (e) => { piece.title = e.target.value.trim(); $('where').textContent = piece.title || 'Untitled piece'; save(piece); } });
+  const comp = h('input', { id: 'f-comp', value: piece.composer, maxlength: String(B.CAP.title), onchange: (e) => { piece.composer = e.target.value.trim(); save(piece); } });
   const photo = piece.lines.some((_, li) => stripSrc(piece, li));
   $('main').append(h('section', { class: 'wrap' }, h('h1', {}, photo ? 'Compare with the photo' : 'Check the notes'),
     h('p', { style: 'margin:10px 0 14px;max-width:62ch' }, photo ? 'Claude reads most notes well but not all of them, above all in dense chords. Play a line or compare it with the strip above it, and tap any note to correct it.' : 'Play a line to hear it, and tap any note to correct it.'),
@@ -723,7 +735,7 @@ function vCheck(piece) {
       h('p', { role: 'status' }, busy ? `${done} of ${all} lines read. A line takes up to two minutes. Keep this page open; you can already practice the lines that are done.` : done < all ? `${done} of ${all} lines read.` : flags ? `All ${all} lines read. ${flags} ${flags === 1 ? 'measure needs' : 'measures need'} a look.` : `All ${all} lines read, and every measure adds up.`),
       run?.halt && h('p', { class: 'flag' }, run.halt), !cap.images && cap.asked && done < all && h('p', { class: 'flag' }, COPY.images_unavailable),
       lost.length > 0 && h('p', { class: 'flag', id: 'nophoto' }, `The photo of ${names(lost)} could not be stored, so it is only on this page. ${unread.length ? `Keep this page open until ${names(unread)} ${unread.length === 1 ? 'is' : 'are'} read, or photograph the page again.` : 'After a reload it can’t be compared.'} Still trying to store it.`),
-      h('div', { class: 'row', style: 'margin-top:10px' }, done > 0 && btn('Start practicing', () => go('piece', piece.id), 'go'), !busy && done < all && cap.images > 0 && btn('Continue reading', () => { const r = reading.get(piece.id); if (r) r.err = null; read(piece); })),
+      h('div', { class: 'row', style: 'margin-top:10px' }, done > 0 && btn('Start practicing', () => go('piece', piece.id), 'go'), !busy && piece.lines.some((l, i) => l.state !== 'done' && stripSrc(piece, i)) && cap.images > 0 && btn('Continue reading', () => { const r = reading.get(piece.id); if (r) r.err = null; read(piece); })),
       accuracy(piece)));
   };
   const sheet = (li) => {
@@ -835,12 +847,12 @@ function vCheck(piece) {
       const v = [...meas().v, ''].slice(0, 4);
       edit.replaceChildren(h('div', { class: 'in' }, bar(`Measure ${m.no || 'pickup'}`),
         // an emptied voice keeps its place while a later one has notes, so the bass doesn't move up into voice 1
-        ...v.map((t, i) => h('input', { id: 'v' + i, value: t, spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', 'aria-label': `Voice ${i + 1}`, placeholder: i ? 'Another voice, such as E3:2.' : 'E5:8 D5:8 C5+G4:4', onchange: (e) => commit(() => { const a = [...meas().v]; while (a.length < i) a.push(''); a[i] = e.target.value.trim(); while (a.length && !a.at(-1)) a.pop(); meas().v = a; delete meas().unsure; }) })),
+        ...v.map((t, i) => h('input', { id: 'v' + i, value: t, maxlength: String(B.CAP.voice), spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', 'aria-label': `Voice ${i + 1}`, placeholder: i ? 'Another voice, such as E3:2.' : 'E5:8 D5:8 C5+G4:4', onchange: (e) => commit(() => { const a = [...meas().v]; while (a.length < i) a.push(''); a[i] = e.target.value.trim(); while (a.length && !a.at(-1)) a.pop(); meas().v = a; delete meas().unsure; }) })),
         h('p', { class: 'small mut' }, 'Pitch:length, as in E5:8 or F#4:4. for dotted. + stacks a chord, r:4 is a rest, t after the length is a triplet, _ ties, @3 sets the string.'),
         h('div', { class: 'scroll' },
           h('select', { id: 'f-time', 'aria-label': 'Meter from here', style: 'width:auto', onchange: (e) => commit(() => { meas().time = e.target.value; if (s.mi === 0) piece.lines[s.li].time = e.target.value; }) }, [...new Set([m.time, '2/4', '3/4', '4/4', '2/2', '3/8', '6/8', '9/8', '12/8', '3/2', '5/4'])].map((t) => h('option', { value: t, selected: t === m.time }, t))),
           h('select', { id: 'f-key', 'aria-label': 'Key signature from here', style: 'width:auto', onchange: (e) => commit(() => { const k = +e.target.value; piece.lines.forEach((l, i) => { if (i > s.li && l.key === m.key) l.key = k; }); if (s.mi === 0) { piece.lines[s.li].key = k; delete meas().key; } else meas().key = k; }, { to: piece.lines.length - 1 }) }, Array.from({ length: 15 }, (_, i) => i - 7).map((k) => h('option', { value: String(k), selected: k === m.key }, k ? `${Math.abs(k)} ${k > 0 ? '♯' : '♭'}` : 'No ♯ or ♭'))),
-          btn('Add measure after', () => commit(() => { piece.lines[s.li].measures.splice(s.mi + 1, 0, { v: [fill(m.time)] }); shiftMarks(piece, s.li, G.insertAt(s.mi + 1), piece.lines[s.li].measures.length - 1); }, { marks: true })),
+          btn('Add measure after', () => commit(() => { piece.lines[s.li].measures.splice(s.mi + 1, 0, { v: [fill(m.time)] }); shiftMarks(piece, s.li, G.insertAt(s.mi + 1), piece.lines[s.li].measures.length - 1); }, { marks: true }), '', { disabled: piece.lines[s.li].measures.length >= B.MEASURES, title: piece.lines[s.li].measures.length >= B.MEASURES ? `A line holds at most ${B.MEASURES} measures` : null }),
           btn('Delete measure', () => commit(() => { piece.lines[s.li].measures.splice(s.mi, 1); shiftMarks(piece, s.li, G.deleteAt(s.mi), piece.lines[s.li].measures.length + 1); }, { marks: true })))));
       return;
     }
@@ -910,8 +922,8 @@ function vPiece(piece) {
         sel('Learning order', 's-order', [['start', 'From the start'], ['hard', 'Hardest first']], piece.order, (v) => { piece.order = v; })),
       h('div', { style: 'margin-top:18px' }, h('p', { style: 'font-size:14px;font-weight:600' }, 'Tuning notes'), tuner(piece)),
       xmlOut(piece),
-      h('div', { class: 'row', style: 'margin-top:26px' }, confirmBtn('Reset progress', 'Reset all progress?', () => { const g = progOf(piece), now = G.stamp(g); save(put(g, { kind: 'prog', id: piece.id, m: {}, j: {}, reset: now, last: now, ...(g.lay && { lay: g.lay }) })); render(); }), !piece.example && confirmBtn('Delete piece', 'Delete for good?', () => remove(piece)))));
-  function sel(name, id, opts, val, set) { return h('label', {}, name, h('select', { id, onchange: (e) => { set(e.target.value); save(piece); const y = scrollY; render(); scrollTo(0, y); } }, opts.map(([v, t]) => h('option', { value: v, selected: v === val }, t)))); }
+      h('div', { class: 'row', style: 'margin-top:26px' }, confirmBtn('Reset progress', 'Reset all progress?', () => { const g = progOf(piece), now = G.stamp(g, Date.now(), G.times(g)); save(put(g, { kind: 'prog', id: piece.id, m: {}, j: {}, reset: now, last: now, ...(g.lay && { lay: g.lay }) })); render(); }), !piece.example && confirmBtn('Delete piece', 'Delete for good?', () => remove(piece)))));
+  function sel(name, id, opts, val, set) { return h('label', {}, name, h('select', { id, onchange: (e) => { set(e.target.value); save(piece); untune(); const y = scrollY; render(); scrollTo(0, y); } }, opts.map(([v, t]) => h('option', { value: v, selected: v === val }, t)))); }
 }
 // Six buttons, string 6 to 1: each plays its open string again and again until tapped again (audio.js tuneNote). No microphone
 // in the artifact frame, so this is for tuning by ear. before(): called when a string starts, to stop other sound.
@@ -922,7 +934,7 @@ function tuner(piece, before, brief) {
     untune();
     A.wake(); // inside the tap: iOS only starts sound from a user gesture
     if (on) { before?.(); if (A.tuneNote(s.midi)) b.setAttribute('aria-pressed', 'true'); }
-  }, 'tog', { 'aria-pressed': 'false', 'aria-label': `String ${s.str}, ${s.name}` })));
+  }, 'tog', { 'aria-pressed': String(A.tuneMidi() === s.midi), 'aria-label': `String ${s.str}, ${s.name}` })));
   const say = [!brief && 'Tap a string to hear it every few seconds and tune to it by ear. Tap it again to stop.', capo && `These are the open strings without the capo: tune first, then put the capo on at fret ${capo}.`].filter(Boolean).join(' ');
   box.append(row, say && h('p', { class: 'small mut', style: 'margin-top:6px' }, say));
   return box;
@@ -970,17 +982,20 @@ function vPractice(piece) {
   const clickB = btn('Click', () => { prefs.click = !prefs.click; keep(); clickB.setAttribute('aria-pressed', prefs.click); }, 'tog', { 'aria-pressed': String(prefs.click) });
   const countB = btn('Count-in', () => { prefs.count = !prefs.count; keep(); countB.setAttribute('aria-pressed', prefs.count); if (player.playing) { toggle(); toggle(); } }, 'tog', { 'aria-pressed': String(prefs.count) });
   const bar = h('div', { id: 'bar' }, h('div', { class: 'in' }, board, act, h('div', { class: 'row' }, playB, btn('−', () => speed(-5), 'pm', { 'aria-label': 'Slower' }), tempo, btn('+', () => speed(5), 'pm', { 'aria-label': 'Faster' }), clickB, countB)));
-  const move = (d) => { const i = pr.i + d; if (secs[i]) { player.stop(); ui.pr = { id: piece.id, kind: 'sec', i }; render(); scrollTo(0, 0); } };
+  const move = (d) => { const i = pr.i + d; if (secs[i]) { player.stop(); untune(); ui.tune = false; ui.pr = { id: piece.id, kind: 'sec', i }; render(); scrollTo(0, 0); } };
   const photo = [...new Set(ms.map((m) => m.li))].filter((li) => stripSrc(piece, li));
+  // the tuning strings, open while ui.tune is set: a redraw (a change from another device) keeps them open and the note sounding
+  const tunePanel = () => tune.replaceChildren(...(ui.tune ? [h('div', { style: 'margin-bottom:10px' }, tuner(piece, () => { if (player.playing) toggle(); }, true))] : []));
+  tunePanel();
 
   $('main').append(h('section', { class: 'wrap', style: 'padding-block:12px 20px' },
     h('div', { class: 'row', style: 'flex-wrap:nowrap' }, h('h2', { class: 'grow' }, isSec ? sec.name : isJoin ? 'Join ' + M.spanName(ms).toLowerCase() : 'Whole piece'),
       isSec && btn('‹', () => move(-1), 'pm', { 'aria-label': 'Previous section', disabled: pr.i === 0 }), isSec && btn('›', () => move(1), 'pm', { 'aria-label': 'Next section', disabled: pr.i === secs.length - 1 })),
     isSec && steps, say,
-    h('div', { class: 'row', style: 'margin-block:10px 6px' }, seg([['both', 'Both'], ['staff', 'Notation'], ['tab', 'Tab']], prefs.mode, (v) => { prefs.mode = v; keep(); draw(); }, 'Show'),
+    h('div', { class: 'row', id: 'views', style: 'margin-block:10px 6px' }, seg([['both', 'Both'], ['staff', 'Staff'], ['tab', 'Tab']], prefs.mode, (v) => { prefs.mode = v; keep(); draw(); }, 'Show'),
       photo.length > 0 && btn('Photo', (e) => { const on = !strip.childElementCount; e.target.setAttribute('aria-pressed', on); strip.replaceChildren(...(on ? photo.map((li) => h('div', { class: 'strip', style: 'margin-bottom:8px' }, h('img', { src: stripSrc(piece, li), alt: 'Photo of the score' }))) : [])); }, 'tog', { 'aria-pressed': 'false' }),
       btn('Fretboard', (e) => { prefs.board = !prefs.board; keep(); board.hidden = !prefs.board; e.target.setAttribute('aria-pressed', prefs.board); show(); }, 'tog', { 'aria-pressed': String(prefs.board) }),
-      btn('Tune', (e) => { const on = !tune.childElementCount; e.target.setAttribute('aria-pressed', on); untune(); tune.replaceChildren(...(on ? [h('div', { style: 'margin-bottom:10px' }, tuner(piece, () => { if (player.playing) toggle(); }, true))] : [])); }, 'tog', { 'aria-pressed': 'false' })),
+      btn('Tune', (e) => { ui.tune = !tune.childElementCount; e.target.setAttribute('aria-pressed', ui.tune); untune(); tunePanel(); }, 'tog', { 'aria-pressed': String(!!ui.tune) })),
     tune, strip, sheet,
     h('p', { style: 'margin-top:6px' }, btn('Something wrong? Correct a note', () => { ui.jump = ms[0].li; go('check', piece.id); }, 'txt small')),
     coach(piece, sec, ms, () => Math.round((piece.tempo * pct) / 100))), bar);
@@ -1030,7 +1045,7 @@ function vPractice(piece) {
     const next = tasks(piece).find((t) => !(t.kind === pr.kind && t.i === pr.i));
     say.textContent = isJoin ? 'Joined. These sections now count as one stretch.' : `Learned. It comes back for a refresh ${dayName(rec(prog, sec).d)}.`;
     if (isSec) marks();
-    act.replaceChildren(h('button', { type: 'button', class: 'grow', onclick: () => go('piece', piece.id) }, 'Back to the piece'), next ? h('button', { type: 'button', class: 'go grow', onclick: () => { ui.pr = { id: piece.id, kind: next.kind, i: next.i }; render(); scrollTo(0, 0); } }, next.name) : '');
+    act.replaceChildren(h('button', { type: 'button', class: 'grow', onclick: () => go('piece', piece.id) }, 'Back to the piece'), next ? h('button', { type: 'button', class: 'go grow', onclick: () => { untune(); ui.tune = false; ui.pr = { id: piece.id, kind: next.kind, i: next.i }; render(); scrollTo(0, 0); } }, next.name) : '');
   }
   function marks() {
     const s = stage(prog, sec);
@@ -1107,7 +1122,7 @@ let asking = null; // the coach request in flight
 
 function coach(piece, sec, ms, bpm) {
   if (cap.asked && !cap.sample) return '';
-  const out = h('div', {}), box = h('textarea', { id: 'ask', rows: 2, placeholder: 'How do I prepare the shift in this measure?', 'aria-label': 'Your question' }), id = sec ? ms[0].id + '-' + ms.at(-1).id : 'all';
+  const out = h('div', {}), box = h('textarea', { id: 'ask', rows: 2, maxlength: String(B.CAP.q), placeholder: 'How do I prepare the shift in this measure?', 'aria-label': 'Your question' }), id = sec ? ms[0].id + '-' + ms.at(-1).id : 'all';
   const show = (a) => h('div', { class: 'ans' }, h('b', {}, a.q), h('span', {}, a.a));
   const past = () => (piece.notes?.[id] || []);
   past().forEach((a) => out.append(show(a)));
@@ -1121,7 +1136,7 @@ function coach(piece, sec, ms, bpm) {
       const { text: a } = await cap.sample(coachPrompt({ piece, ms, bpm: bpm(), q, past: past().slice(0, 3), tuning: M.TUNINGS[piece.tuning].name, capo: M.capoOf(piece) }), { signal: ctl.signal, cache: false, onText: ({ text: t }) => { text.textContent = t; } });
       if (ctl.signal.aborted || gone.has(piece.id)) throw { code: 'cancelled' };
       text.textContent = a;
-      piece.notes = { ...piece.notes, [id]: [{ q, a: a.slice(0, 2500) }, ...past()].slice(0, 6) };
+      piece.notes = { ...piece.notes, [id]: [{ q: q.slice(0, B.CAP.q), a: a.slice(0, B.CAP.a) }, ...past()].slice(0, B.CAP.asked) };
       save(piece);
       if (box.value.trim() === q) box.value = '';
     } catch (err) {

@@ -35,12 +35,12 @@ test('stored lines keep an emptied voice in its place, a read line drops it', ()
 });
 
 test('unknown fields are dropped, strings clipped, sizes capped, bad values replaced', () => {
-  const long = 'C5:4 '.repeat(400);
+  const long = 'C5:4 '.repeat(1000), cut = [];
   const p = tidyPiece({
     kind: 'piece', id: 'abc1', title: '<b>' + 'x'.repeat(200), composer: 42, tempo: 9999, tuning: 'toString', size: 3, order: 'random', created: 'yesterday', capo: 12, evil: { a: 1 },
-    lines: [...Array(300)].map(() => ({ state: 'weird', key: 99, time: '7/3', asset: '../../etc', page: -1, w: 'x', extra: 1, measures: [...Array(80)].map(() => ({ v: [...Array(9)].map(() => long), bar: '<script>', end: 3, pos: 'CV'.repeat(20), unsure: 'yes', z: 1 })), r0: { key: 'a', measures: [{ v: ['C5:4'], pos: 'II', unsure: true }], pv: 7 } })),
+    lines: [...Array(300)].map(() => ({ state: 'weird', key: 99, time: '7/3', asset: '../../etc', page: -1, w: 'x', extra: 1, measures: [...Array(250)].map(() => ({ v: [...Array(9)].map(() => long), bar: '<script>', end: 3, pos: 'CV'.repeat(20), unsure: 'yes', z: 1 })), r0: { key: 'a', measures: [{ v: ['C5:4'], pos: 'II', unsure: true }], pv: 7 } })),
     notes: { '0.0-0.1': [{ q: 'Why?', a: 'Because.', x: 1 }, 'junk', { q: '', a: 'no question' }], 'constructor': [{ q: 'a', a: 'b' }], '__proto__': [{ q: 'a', a: 'b' }] },
-  });
+  }, cut);
   assert.equal(p.title.length, 80);
   assert.equal(p.title.slice(0, 3), '<b>', 'markup is kept as text, it is only ever shown as text');
   assert.equal(p.composer, '');
@@ -49,10 +49,13 @@ test('unknown fields are dropped, strings clipped, sizes capped, bad values repl
   const l = p.lines[0];
   assert.deepEqual(Object.keys(l).sort(), ['key', 'measures', 'r0', 'state']);
   assert.deepEqual([l.state, l.key, l.time, l.asset], ['done', 0, undefined, undefined]);
-  assert.equal(l.measures.length, 64, 'a stored line may be longer than a reading after "Add measure after"');
+  assert.equal(l.measures.length, 200, 'a stored line may be longer than a reading after "Add measure after"');
   assert.equal(tidy({ measures: [...Array(80)].map(() => ({ v: ['C5:1'] })) }).measures.length, 20, 'a reading is not');
   assert.equal(l.measures[0].v.length, 4);
-  assert.ok(l.measures[0].v[0].length <= 900, 'clipped to 900');
+  assert.equal(l.measures[0].v[0].length, 4000, 'clipped to 4000');
+  assert.equal(tidy({ measures: [{ v: [long] }] }).measures[0].v[0].length, 900, 'a reading to 900');
+  assert.deepEqual(cut.slice(0, 5), ['the lines after the 200th', 'line 1: its page number', 'line 1: the measures after the 200th', 'line 1: measure 1: voices after the 4th', 'line 1: measure 1: voice text over 4000 characters'], 'what is cut is said');
+  assert.ok(cut.includes('the end of a title or composer over 80 characters'));
   assert.deepEqual(Object.keys(l.measures[0]).sort(), ['pos', 'v']);
   assert.equal(l.measures[0].pos.length, 14);
   assert.deepEqual(l.r0, { key: 0, measures: [{ v: ['C5:4'] }] });
@@ -73,6 +76,45 @@ test('asset ids: any opaque id is kept, path tricks and control characters are n
   assert.equal(blobSrc('u1/strips/7'), '/_blob/u1/strips/7');
   assert.equal(blobSrc('a?b#c'), '/_blob/a%3Fb%23c', 'a query or fragment can\'t cut the id short');
   assert.equal(blobSrc('../x'), '');
+});
+
+test('asset ids: escaped dots and separators count as what they decode to', () => {
+  const asset = (a) => tidyPiece({ ...FX, lines: [{ ...FX.lines[0], asset: a }] }).lines[0].asset;
+  for (const a of ['%2e%2e/x', '%2E%2E/x', '.%2e/x', 'a/%2e%2e/b', '%2e/x', 'a%2f..%2fb', '..%2fx', '..%5cx', '%2fetc', '%5cx', '%2E%2e', 'a%00b', 'a%20b']) {
+    assert.equal(asset(a), undefined, a);
+    assert.equal(blobSrc(a), '', a);
+  }
+  for (const a of ['a%2eb', '%2e%2ex', 'x%2fy', '100%', '%zz', '%2']) assert.equal(asset(a), a, a);
+  // what a URL parser makes of the old way through
+  assert.equal(new URL('/_blob/%2e%2e/x', 'https://h').pathname, '/x');
+});
+
+test('crafted values that throw when turned into text are refused as not a backup, never thrown', () => {
+  const evil = [
+    '{"app":"guitar-practice-stand","version":1,"pieces":[{"kind":"piece","id":"a1","lines":[{"state":"done","key":0,"time":{"toString":null},"measures":[{"v":["C5:1"],"bar":{"toString":null},"time":{"toString":null}}]}],"tuning":{"toString":null}}]}',
+  ];
+  for (const t of evil) {
+    const b = readBackup(t);
+    assert.ok(!b.error, JSON.stringify(b));
+    assert.deepEqual(b.pieces[0].lines[0], { state: 'done', key: 0, measures: [{ v: ['C5:1'] }] });
+    assert.equal(b.pieces[0].tuning, 'std');
+  }
+  // whatever slips past the checks still ends as the plain refusal
+  const trap = { app: 'guitar-practice-stand', get pieces() { throw new Error('boom'); } };
+  assert.match(readBackup(trap).error, /not a backup/);
+});
+
+test('a backup over the caps says which piece and what would be cut; one within them says nothing', () => {
+  const big = { ...FX, id: 'big1', title: 'Long study', lines: [{ ...FX.lines[0], measures: [...Array(210)].map(() => ({ v: ['C5:1'] })) }, { ...FX.lines[1], page: 12 }], notes: { all: [{ q: 'q'.repeat(600), a: 'a'.repeat(3000) }] } };
+  const b = readBackup(file([FX, big], [FXP]));
+  assert.equal(b.pieces.length, 2);
+  assert.deepEqual(b.cuts, [{ id: 'big1', title: 'Long study', what: ['line 1: the measures after the 200th', 'line 2: its page number', 'the end of a coach question over 500 characters', 'the end of a coach answer over 2500 characters'] }]);
+  assert.deepEqual(readBackup(file([FX], [FXP])).cuts, []);
+  // the most the app makes passes whole: 64 measures a line, 4 voices of long text, a 500-character question
+  const most = { ...FX, lines: [{ ...FX.lines[0], measures: [...Array(64)].map(() => ({ v: [...Array(4)].map(() => 'C5:32 '.repeat(600).trim()) })) }], notes: { all: [...Array(6)].map(() => ({ q: 'q'.repeat(500), a: 'a'.repeat(2500) })) } };
+  const back = readBackup(file([most]));
+  assert.deepEqual(back.cuts, []);
+  assert.deepEqual(back.pieces[0], most);
 });
 
 test('layout epochs and join times survive a backup; anything else in them is dropped', () => {
@@ -293,5 +335,23 @@ test('Replace after a reset here: the backup\'s progress counts; a line whose me
   await page.evaluate(() => window.remote.set('other', { kind: 'other' }));
   await page.waitForTimeout(700);
   assert.equal(Object.keys((await docsOf(page))['prog-fx1'].m).length, 7);
+  assert.deepEqual(env.errors, []);
+});
+
+test('a backup over the caps is said before anything is written; one that is not over them says nothing', async () => {
+  const page = await env.open('/?mock', { seed: [['piece-fx1', FX], ['prog-fx1', FXP]] });
+  await page.waitForSelector('.piece:has-text("Fixture waltz")');
+  const big = { ...FX, title: 'Long waltz', lines: [{ ...FX.lines[0], measures: [...Array(205)].map(() => ({ v: ['C5:1'] })) }, FX.lines[1]] };
+  await restoreFile(page, file([big], [FXP]));
+  await page.waitForSelector('#bakcut');
+  assert.match(await page.innerText('#bakcut'), /cut short[\s\S]*Long waltz: line 1: the measures after the 200th\./);
+  assert.equal((await docsOf(page))['piece-fx1'].title, 'Fixture waltz', 'nothing written yet');
+  await page.click('#keepbox button:text-is("Cancel")');
+  await restoreFile(page, file([FX], [FXP]));
+  await page.waitForSelector('#keepbox button:text-is("Replace the ones already here")');
+  assert.equal(await page.locator('#bakcut').count(), 0);
+  // a crafted value that would throw is refused like any other non-backup, or cleaned
+  await restoreFile(page, '{"app":"guitar-practice-stand","version":1,"pieces":[{"kind":"piece","id":"c1","title":"Crafted","lines":[{"state":"done","key":0,"measures":[{"v":["C5:1"],"bar":{"toString":null},"time":{"toString":null}}]}]}]}');
+  assert.equal(await summary(page), '1 piece: 1 new, 0 already here.');
   assert.deepEqual(env.errors, []);
 });

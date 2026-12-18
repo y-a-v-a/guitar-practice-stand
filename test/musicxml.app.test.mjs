@@ -75,3 +75,14 @@ test('a file that is not MusicXML says so', async () => {
   assert.match(await page.innerText('#xmlmsg'), /not a MusicXML score/);
   assert.deepEqual(errors, []);
 });
+
+test('a damaged .mxl or a file over the size limit says what is wrong', async () => {
+  await open('/');
+  await page.setInputFiles('#xmlin', { name: 'study.mxl', mimeType: 'application/vnd.recordare.musicxml', buffer: Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.alloc(200, 7)]) });
+  await page.waitForSelector('#xmlmsg:not([hidden])');
+  assert.equal(await page.innerText('#xmlmsg'), 'The .mxl file is damaged.');
+  await page.setInputFiles('#xmlin', { name: 'big.musicxml', mimeType: 'application/xml', buffer: Buffer.alloc(8.5e6, 0x20) });
+  await page.waitForFunction(() => /too large/.test(document.querySelector('#xmlmsg').textContent));
+  assert.match(await page.innerText('#xmlmsg'), /^That file is too large to import/);
+  assert.deepEqual(errors, []);
+});

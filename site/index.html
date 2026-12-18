@@ -63,7 +63,7 @@ body[data-v=home] claude-header,body[data-v=piece] claude-header,body:not([data-
   <div id="art" aria-hidden="true"></div>
   <div>
     <h1>Guitar practice stand</h1>
-    <p style="margin:12px 0 18px">Photograph a score of up to three pages, or import a MusicXML file. It is read into notation and tab, cut into short sections, and you learn them one step at a time.</p>
+    <p style="margin:12px 0 18px">Photograph a score of up to four pages, or import a MusicXML file. It is read into notation and tab, cut into short sections, and you learn them one step at a time.</p>
     <div class="row"><button id="shoot">Take a photo</button><button id="choose">Choose images</button><button id="import">Import MusicXML</button></div>
     <p class="small" id="noread" style="margin-top:12px" hidden></p>
     <p class="flag" id="xmlmsg" role="alert" style="margin-top:12px" hidden></p>
@@ -116,6 +116,7 @@ body[data-v=home] claude-header,body[data-v=piece] claude-header,body:not([data-
 .tune .strs{display:grid;grid-template-columns:repeat(6,minmax(0,64px));gap:5px}.tune .tog{padding:6px 0;font-size:15px;white-space:nowrap}
 /* practice */
 .steps{display:flex;gap:4px;margin-block:10px 12px}
+#views{gap:6px}#views .seg button{padding:6px 8px;font-size:14px}#views .tog{padding:6px 9px;font-size:14px}
 .steps button{flex:1;padding:6px 2px;font-size:14px;border:0;border-radius:0;background:none;border-top:5px solid var(--line);min-height:44px}
 .steps button.did{border-top-color:var(--acc)}.steps button[aria-current=step]{border-top-color:var(--ink);box-shadow:inset 0 -2px var(--ink)}
 .say{font-size:17px;min-height:3em;max-width:62ch}

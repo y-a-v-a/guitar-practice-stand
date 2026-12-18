@@ -226,6 +226,23 @@ test('a strip that could not be uploaded is named on the check view and uploaded
   assert.deepEqual(env.errors, []);
 });
 
+test('after a reload, a line whose strip never uploaded is skipped by "Continue reading", the others are read', async () => {
+  const line = TWO.lines[0], strip = { page: 0, w: 1200, h: 200 };
+  const piece = { ...TWO, id: 'rd', title: 'Half read', lines: [line, { state: 'fail', ...strip }, { state: 'wait', ...strip, asset: 's1' }] };
+  const page = await env.open('/?mock#check-rd', { seed: [['piece-rd', piece]] });
+  await page.route('**/_blob/**', (r) => r.fulfill({ path: PHOTO, contentType: 'image/jpeg' })); // the stored strip of line 3
+  await page.click('button:text-is("Continue reading")');
+  await waitDocs(page, (d) => d['piece-rd'].lines[2].state === 'done');
+  await page.waitForSelector('.note:has-text("2 of 3 lines read")');
+  assert.equal(await page.evaluate(() => window.calls.length), 1, 'no call spent on line 2');
+  const cell = page.locator('.ln').nth(1);
+  assert.match(await cell.innerText(), /The photo of this line wasn’t stored, so it can’t be read/);
+  assert.doesNotMatch(await page.innerText('#main'), /could not be sent/);
+  assert.equal(await page.locator('button:text-is("Continue reading")').count(), 0, 'nothing left that can be read');
+  assert.equal((await docsOf(page))['piece-rd'].lines[1].state, 'fail');
+  assert.deepEqual(env.errors, []);
+});
+
 test('a line that can\'t be cut out of the photo is reported, and the Read button works again', async () => {
   const page = await env.open('/?mock');
   await page.waitForSelector('#list .piece');
@@ -307,6 +324,43 @@ test('a mark made after a reset from a device whose clock is ahead is kept', asy
   assert.deepEqual(env.errors, []);
 });
 
+test('on a device whose clock is behind, a new mark, join or reset still wins over the copy it replaced', async () => {
+  const later = Date.now() + 60000, wait = (page, ms = 900) => page.waitForTimeout(ms);
+  // a tempo mark: the other device's p:90 is a minute "newer" than this clock
+  const old = progSeed('two', { '0.0': { s: 4, p: 90, at: later } }, { last: later });
+  let page = await env.open('/?mock#piece-two', { seed: [['piece-two', TWO], old] });
+  await page.click('.mid button');
+  await bar(page, 'Clean');
+  await waitDocs(page, (d) => d['prog-two'].m['0.0']?.p === 100);
+  await page.evaluate((d) => window.remote.set('prog-two', d), old[1]); // the old copy comes back, as from the other device
+  await wait(page);
+  let g = (await docsOf(page))['prog-two'];
+  assert.equal(g.m['0.0'].p, 100);
+  assert.ok(g.m['0.0'].at > later);
+  // a join: its time on the other device is ahead too
+  const oj = progSeed('two', { '0.0': at(4, 1), '0.1': at(4, 1) }, { jp: { '0.1': 90 }, ja: { '0.1': later } });
+  page = await env.open('/?mock#piece-two', { seed: [['piece-two', TWO], oj] });
+  await page.click('.task:has-text("Join")');
+  await bar(page, 'Clean');
+  await waitDocs(page, (d) => d['prog-two'].jp['0.1'] === 100);
+  await page.evaluate((d) => window.remote.set('prog-two', d), oj[1]);
+  await wait(page);
+  assert.equal((await docsOf(page))['prog-two'].jp['0.1'], 100);
+  // a reset drops a measure marked "later", even when the doc's last is old
+  const om = progSeed('two', { '0.0': at(5, later) }, { last: 1 });
+  page = await env.open('/?mock#piece-two', { seed: [['piece-two', TWO], om] });
+  const reset = page.locator('#main button', { hasText: /^Reset/ });
+  await reset.click();
+  await reset.click();
+  await waitDocs(page, (d) => d['prog-two'].reset);
+  await page.evaluate((d) => window.remote.set('prog-two', d), om[1]);
+  await wait(page);
+  g = (await docsOf(page))['prog-two'];
+  assert.deepEqual(g.m, {});
+  assert.ok(g.reset > later);
+  assert.deepEqual(env.errors, []);
+});
+
 /* ---------- tombstones ---------- */
 
 const GONE = (ids) => ['gone', { kind: 'gone', id: 'gone', ids }];
@@ -323,6 +377,20 @@ test('a journaled edit of a piece deleted on another device does not bring it ba
     assert.equal(await page.locator('.piece:has-text("Edited on the phone")').count(), 0);
     assert.deepEqual(env.errors, []);
   }
+});
+
+test('a journaled piece never written that a cached snapshot shows is not taken for deleted by the server\'s snapshot', async () => {
+  const nw = { ...TWO, id: 'nw', title: 'Never written', rev: 100 }, nwp = { kind: 'prog', id: 'nw', m: { '0.0': at(1, 50) }, j: {}, last: 50 };
+  const journal = { uid: 'u1', docs: { 'piece-nw': nw, 'prog-nw': nwp }, fresh: ['nw'] };
+  const page = await env.open('/?mock', { init: `window.mockCache = ${JSON.stringify([['piece-nw', nw], ['prog-nw', nwp]])}; localStorage.setItem('stand.journal', ${JSON.stringify(JSON.stringify(journal))})` });
+  await waitDocs(page, (d) => d['piece-nw'] && d['prog-nw']); // written to the server after all
+  await page.waitForFunction(() => !JSON.parse(localStorage.getItem('stand.journal')));
+  await page.waitForSelector('.piece:has-text("Never written")');
+  const d = await docsOf(page);
+  assert.equal(d['piece-nw'].title, 'Never written');
+  assert.equal(d['prog-nw'].m['0.0'].s, 1);
+  assert.ok(!d.gone?.ids?.nw);
+  assert.deepEqual(env.errors, []);
 });
 
 test('a piece deleted on another device goes, even with a change waiting to be saved or a line being read', async () => {

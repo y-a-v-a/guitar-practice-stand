@@ -115,3 +115,32 @@ test('the tuning buttons fit at 320 px', async () => {
   await noOverflow(page);
   assert.deepEqual(env.errors, []);
 });
+
+test('a change from another device redraws the view but leaves the tuning note sounding and its button pressed', async () => {
+  const TWO = { kind: 'piece', id: 'two', title: 'Two devices', composer: '', tempo: 80, tuning: 'std', size: 1, order: 'start', created: 9, lines: [{ state: 'done', key: 0, time: '4/4', measures: [{ v: ['C5:4 D5:4 E5:4 F5:4'] }, { v: ['G5:4 A5:4 B5:4 C6:4'] }] }] };
+  const page = await env.open('/?mock#piece-two', { clock: Date.now(), init: spy, seed: [['piece-two', TWO]] });
+  await page.waitForSelector('.tune');
+  await page.click('.tune button:text-is("6 · E")');
+  await page.evaluate((d) => window.remote.set('piece-two', d), { ...TWO, title: 'Changed elsewhere', rev: Date.now() + 1e6 });
+  await page.waitForSelector('h1:text-is("Changed elsewhere")');
+  assert.deepEqual(await pressed(page), ['6 · E']);
+  assert.deepEqual(await live(page), [4]);
+  await page.click('.tune button:text-is("6 · E")'); // and it still stops
+  assert.deepEqual(await live(page), []);
+
+  await page.click('.mid button');
+  await page.waitForSelector('#bar');
+  await page.click('#main button:text-is("Tune")');
+  await page.click('.tune button:text-is("3 · G")');
+  await page.evaluate((d) => window.remote.set('piece-two', d), { ...TWO, title: 'Changed again', rev: Date.now() + 2e6 });
+  await page.waitForFunction(() => document.querySelector('#where').textContent === 'Changed again');
+  await page.waitForTimeout(100);
+  assert.equal(await page.getAttribute('#main button:text-is("Tune")', 'aria-pressed'), 'true');
+  assert.deepEqual(await pressed(page), ['3 · G']);
+  assert.deepEqual(await live(page), [3.2]);
+  // another section is another view: the note stops and the panel closes
+  await page.click('button[aria-label="Next section"]');
+  assert.deepEqual(await live(page), []);
+  assert.equal(await page.locator('.tune').count(), 0);
+  assert.deepEqual(env.errors, []);
+});

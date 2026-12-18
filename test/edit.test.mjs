@@ -175,3 +175,23 @@ test('a capo that comes with a MusicXML import is kept on the new piece when it 
     assert.deepEqual(env.errors, []);
   }
 });
+
+test('the editor stops where a backup would cut: 64 measures a line, voice text, title and coach question lengths', async () => {
+  const full = { ...ED, lines: [{ ...ED.lines[0], measures: [...Array(63)].map(() => m3('B4:2.')) }, ED.lines[1]] };
+  page = await env.open('/?mock#check-ed', { seed: [['piece-ed', full]] });
+  await page.waitForSelector('.ln .sheet svg');
+  await measure(0, 0);
+  assert.equal(await page.isDisabled('#edit button:text-is("Add measure after")'), false);
+  await edit('Add measure after');
+  await waitDocs(page, (d) => d['piece-ed'].lines[0].measures.length === 64);
+  assert.equal(await page.isDisabled('#edit button:text-is("Add measure after")'), true, 'at 64 measures');
+  await edit('Delete measure');
+  assert.equal(await page.isDisabled('#edit button:text-is("Add measure after")'), false);
+  assert.equal(await page.getAttribute('#v0', 'maxlength'), '4000');
+  assert.equal(await page.getAttribute('#f-title', 'maxlength'), '80');
+  assert.equal(await page.getAttribute('#f-comp', 'maxlength'), '80');
+  await page.goto(page.url().replace(/#.*/, '#piece-ed'));
+  await page.click('.mid button');
+  assert.equal(await page.getAttribute('#ask', 'maxlength'), '500');
+  assert.deepEqual(env.errors, []);
+});

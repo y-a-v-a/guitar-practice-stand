@@ -13,6 +13,8 @@
 //   /?mock&assets                                          an assets capability that keeps uploads in memory (window.assets)
 //   window.uploadFail = n                                  with &assets, the next n uploads throw {code: 'unavailable'} (Infinity: all)
 //   window.mockSeed = [[docId, doc], ...]                  set before the page loads (addInitScript): storage starts with these docs
+//   window.mockCache = [[docId, doc], ...]                 set before the page loads: the first snapshot comes from the cache
+//                                                          (fromCache: true) with these docs, the server's follows
 //   /?mock&persist                                         storage is backed by sessionStorage, so it survives a reload
 //   /?mock&nohost=sample                                   that capability is unavailable (comma-separated: sample, db, user)
 (() => {
@@ -27,7 +29,10 @@
   const fire = () => subs.forEach((f) => f(snap()));
   const failSave = () => { if (window.saveFail) throw { code: window.saveFail }; };
   const collection = () => ({
-    onSnapshot(f) { subs.push(f); setTimeout(() => f(snap()), 60); return () => {}; },
+    onSnapshot(f) {
+      if (window.mockCache) { const c = window.mockCache.map(([id, d]) => ({ id, exists: true, data: () => copy(d) })); setTimeout(() => f({ docs: c, metadata: { fromCache: true } }), 0); }
+      subs.push(f); setTimeout(() => f(snap()), 60); return () => {};
+    },
     doc: (id) => ({
       set: async (d) => { failSave(); d = copy(d); if (window.saveDelay) await wait(window.saveDelay); docs.set(id, d); window.writes.push([id, copy(d)]); keep(); fire(); },
       delete: async () => { failSave(); docs.delete(id); window.writes.push([id, null]); keep(); fire(); },
