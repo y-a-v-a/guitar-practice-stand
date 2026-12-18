@@ -78,8 +78,9 @@ export function drawScore(el, ms, o = {}) {
   const F = Vex.Flow, staff = o.mode !== 'tab', tab = o.mode !== 'staff';
   let scale = o.scale || (el.clientWidth < 520 ? 0.94 : 1.08), W = Math.max(280, el.clientWidth) / scale - 2;
 
-  let built;
-  try { built = ms.map(build); } catch (e) { console.warn('score', e); el.textContent = 'This line can’t be drawn. Open a measure as text to fix it.'; return out; }
+  // a measure VexFlow can't take is drawn as a plain placeholder; the rest still renders
+  const built = ms.map((m) => { try { return build(m); } catch (e) { console.warn('score', e); return { m, bad: true, voices: [], vs: [], at: new Map(), min: 150 }; } });
+  const ids = new Set(ms.map((m) => m.id));
   const meterAt = (m) => m.showTime || (m === ms[0] && !o.plain);
   const lead = (b, first) => (first ? 40 + Math.abs(b.m.key) * 11 : b.m.showKey ? 14 + Math.abs(b.m.key) * 11 : 0) + (meterAt(b.m) ? 28 : 0) + (/^\|:/.test(b.m.bar) ? 14 : 0);
   const rows = [];
@@ -120,71 +121,87 @@ export function drawScore(el, ms, o = {}) {
     let x = 0;
     const tabTop = y0 + above + staffH + below + (staff && tab ? 10 : 0);
     r.items.forEach((b, bi) => {
-      const { m } = b, w = b.min + lead(b, bi === 0) + extra;
-      const st = new F.Stave(x, y0 + above - 40, w, { fill_style: 'var(--staff)', space_above_staff_ln: 4 });
-      if (bi === 0) st.addClef('treble');
-      if ((bi === 0 || m.showKey) && m.key) st.addKeySignature(b.spec);
-      if (meterAt(m)) st.addTimeSignature(m.time);
-      const B = F.Barline.type;
-      if (/^\|:/.test(m.bar) || m.bar === '|:|') st.setBegBarType(B.REPEAT_BEGIN);
-      else if (bi) st.setBegBarType(B.NONE);
-      if (/:\|$/.test(m.bar) || m.bar === ':|:') st.setEndBarType(B.REPEAT_END);
-      else if (/\|\|$/.test(m.bar)) st.setEndBarType(B.DOUBLE);
-      else if (/\|\]$/.test(m.bar)) st.setEndBarType(B.END);
-      if (m.end) st.setVoltaType(F.Volta.type.BEGIN, m.end + '.', 18);
-      st.setContext(ctx);
-      if (staff) st.draw(); else st.format();
-      const x1 = st.getNoteStartX(), avail = x + w - x1 - 14;
-      if (b.vs.length) b.fmt.format(b.vs, Math.max(40, avail), { stave: st });
-      for (const v of b.voices) {
-        v.voice.setStave(st);
-        if (!staff) { v.voice.getTickables().forEach((n) => n.setStave(st)); continue; }
-        const g = ctx.openGroup('voice');
-        v.voice.draw(ctx, st);
-        v.beams.forEach((q) => q.setContext(ctx).draw());
-        v.tups.forEach((q) => { try { q.setContext(ctx).draw(); } catch {} });
-        ctx.closeGroup();
-        if (o.quiet?.(v.vi)) g.setAttribute('opacity', '.28');
-      }
-      over.append(svg('text', { x: x + 2, y: y0 + above - (staff ? 10 : 6), class: 'mno' }, m.no || ''));
-      if (m.pos) over.append(svg('text', { x: x1, y: y0 + above - 12 - Math.max(0, (hi - TOP) * 5 - 8), class: 'pos' }, m.pos));
-
-      if (tab) {
-        for (let i = 0; i < 6; i++) under.append(svg('line', { x1: x, x2: x + w, y1: tabTop + i * gap, y2: tabTop + i * gap, stroke: 'var(--staff)' }));
-        for (const bx of bi ? [x + w] : [x + 0.5, x + w]) under.append(svg('line', { x1: bx, x2: bx, y1: tabTop, y2: tabTop + gap * 5, stroke: 'var(--staff)' }));
-        if (bi === 0) ['T', 'A', 'B'].forEach((c, i) => under.append(svg('text', { x: x + 7, y: tabTop + 18 + i * 17, class: 'tabc' }, c)));
-      }
-      for (const v of m.voices) for (const ev of v.events) {
-        const n = b.at.get(ev);
-        if (!n || ev.rest || !n.refs) continue;
-        const cx = (n.getNoteHeadBeginX() + n.getNoteHeadEndX()) / 2, ys = n.getYs();
-        const prev = chain[v.vi];
-        if (staff && prev?.ev.tie) {
-          const a = [], z = [];
-          prev.n.refs.forEach((p, i) => { const j = n.refs.findIndex((q) => q.midi === p.midi); if (j >= 0) { a.push(i); z.push(j); } });
-          if (a.length) tie(F, ctx, prev, { n, row: ri }, a, z);
+      const { m } = b, w = b.min + lead(b, bi === 0) + extra, kept = [base, under, over].map((g) => g.childElementCount), depth = ctx.groups?.length;
+      const mg = ctx.openGroup('measure');
+      try {
+        const st = new F.Stave(x, y0 + above - 40, w, { fill_style: 'var(--staff)', space_above_staff_ln: 4 });
+        if (bi === 0) st.addClef('treble');
+        if ((bi === 0 || m.showKey) && m.key) st.addKeySignature(b.spec);
+        if (meterAt(m)) st.addTimeSignature(m.time);
+        const B = F.Barline.type;
+        if (/^\|:/.test(m.bar) || m.bar === '|:|') st.setBegBarType(B.REPEAT_BEGIN);
+        else if (bi) st.setBegBarType(B.NONE);
+        if (/:\|$/.test(m.bar) || m.bar === ':|:') st.setEndBarType(B.REPEAT_END);
+        else if (/\|\|$/.test(m.bar)) st.setEndBarType(B.DOUBLE);
+        else if (/\|\]$/.test(m.bar)) st.setEndBarType(B.END);
+        if (m.end) st.setVoltaType(F.Volta.type.BEGIN, m.end + '.', 18);
+        st.setContext(ctx);
+        if (staff) st.draw(); else st.format();
+        const x1 = st.getNoteStartX(), avail = x + w - x1 - 14;
+        if (b.vs.length) b.fmt.format(b.vs, Math.max(40, avail), { stave: st });
+        for (const v of b.voices) {
+          v.voice.setStave(st);
+          if (!staff) { v.voice.getTickables().forEach((n) => n.setStave(st)); continue; }
+          const g = ctx.openGroup('voice');
+          v.voice.draw(ctx, st);
+          v.beams.forEach((q) => q.setContext(ctx).draw());
+          v.tups.forEach((q) => { try { q.setContext(ctx).draw(); } catch {} });
+          ctx.closeGroup();
+          if (o.quiet?.(v.vi)) g.setAttribute('opacity', '.28');
         }
-        if (staff && prev?.ev.slur && prev.row === ri) try { new F.Curve(prev.n, n, { cps: [{ x: 0, y: 8 }, { x: 0, y: 8 }] }).setContext(ctx).draw(); } catch {}
-        chain[v.vi] = { n, ev, row: ri };
-        const quiet = o.quiet?.(v.vi);
-        n.refs.forEach((ref, i) => {
-          const sel = o.sel && o.sel.li === m.li && o.sel.mi === m.mi && o.sel.vi === ref.vi && o.sel.ti === ref.ti && o.sel.ni === ref.ni;
-          if (sel && staff) under.append(svg('circle', { cx, cy: ys[i], r: 11, class: 'sel' }));
-          if (tab && ref.str && !ref.heldOver) {
-            const ty = tabTop + (ref.str - 1) * gap, t = String(ref.fret), tw = t.length * 7 + 5;
-            over.append(svg('rect', { x: cx - tw / 2, y: ty - 6, width: tw, height: 12, class: sel ? 'tsel' : 'tbg' }), svg('text', { x: cx, y: ty + 4.3, class: 'fret' + (sel ? ' on' : ''), opacity: quiet ? 0.3 : null }, t));
-            if (ref.rh) over.append(svg('text', { x: cx, y: tabTop + gap * 5 + 17 + (ref.rh === 'p' && rh && ev.vi ? 10 : 0), class: 'rh' }, ref.rh));
+        over.append(svg('text', { x: x + 2, y: y0 + above - (staff ? 10 : 6), class: 'mno' }, m.no || ''));
+        if (m.pos) over.append(svg('text', { x: x1, y: y0 + above - 12 - Math.max(0, (hi - TOP) * 5 - 8), class: 'pos' }, m.pos));
+
+        if (tab) {
+          for (let i = 0; i < 6; i++) under.append(svg('line', { x1: x, x2: x + w, y1: tabTop + i * gap, y2: tabTop + i * gap, stroke: 'var(--staff)' }));
+          for (const bx of bi ? [x + w] : [x + 0.5, x + w]) under.append(svg('line', { x1: bx, x2: bx, y1: tabTop, y2: tabTop + gap * 5, stroke: 'var(--staff)' }));
+          if (bi === 0) ['T', 'A', 'B'].forEach((c, i) => under.append(svg('text', { x: x + 7, y: tabTop + 18 + i * 17, class: 'tabc' }, c)));
+        }
+        for (const v of m.voices) for (const ev of v.events) {
+          const n = b.at.get(ev);
+          if (!n || ev.rest || !n.refs) continue;
+          const cx = (n.getNoteHeadBeginX() + n.getNoteHeadEndX()) / 2, ys = n.getYs();
+          const prev = chain[v.vi];
+          if (staff && prev?.ev.tie) {
+            const a = [], z = [];
+            prev.n.refs.forEach((p, i) => { const j = n.refs.findIndex((q) => q.midi === p.midi); if (j >= 0) { a.push(i); z.push(j); } });
+            if (a.length) tie(F, ctx, prev, { n, row: ri }, a, z);
           }
-          if (o.onNote) {
-            const hit = (cy) => { const c = svg('circle', { cx, cy, r: 13, class: 'hit' }); c.addEventListener('click', (e) => { e.stopPropagation(); o.onNote(ref, m); }); over.append(c); };
-            if (staff) hit(ys[i]);
-            if (tab && ref.str) hit(tabTop + (ref.str - 1) * gap);
-          }
-        });
-        if (tab) ev.graces.forEach((g, k) => g.notes.forEach((q) => q.str && over.append(svg('text', { x: cx - 3 - 11 * (ev.graces.length - k), y: tabTop + (q.str - 1) * gap + 3.5, class: 'gr' }, q.fret))));
-        const key = m.id + ':' + ev.t;
-        if (!places.has(key)) places.set(key, { x: cx, y: y0 + 4, row: ri });
+          if (staff && prev?.ev.slur && prev.row === ri) try { new F.Curve(prev.n, n, { cps: [{ x: 0, y: 8 }, { x: 0, y: 8 }] }).setContext(ctx).draw(); } catch {}
+          chain[v.vi] = { n, ev, row: ri };
+          const quiet = o.quiet?.(v.vi);
+          n.refs.forEach((ref, i) => {
+            const sel = o.sel && o.sel.li === m.li && o.sel.mi === m.mi && o.sel.vi === ref.vi && o.sel.ti === ref.ti && o.sel.ni === ref.ni;
+            if (sel && staff) under.append(svg('circle', { cx, cy: ys[i], r: 11, class: 'sel' }));
+            const tied = ref.heldOver && ids.has(ref.tieFrom); // a tie from outside what is drawn shows its fret, in brackets
+            if (tab && ref.str && !tied) {
+              const ty = tabTop + (ref.str - 1) * gap, t = ref.heldOver ? `(${ref.fret})` : String(ref.fret), tw = t.length * 7 + 5;
+              over.append(svg('rect', { x: cx - tw / 2, y: ty - 6, width: tw, height: 12, class: sel ? 'tsel' : 'tbg' }), svg('text', { x: cx, y: ty + 4.3, class: 'fret' + (sel ? ' on' : ''), opacity: quiet ? 0.3 : null }, t));
+              if (ref.rh) over.append(svg('text', { x: cx, y: tabTop + gap * 5 + 17 + (ref.rh === 'p' && rh && ev.vi ? 10 : 0), class: 'rh' }, ref.rh));
+            }
+            if (o.onNote) {
+              const hit = (cy) => { const c = svg('circle', { cx, cy, r: 13, class: 'hit' }); c.addEventListener('click', (e) => { e.stopPropagation(); o.onNote(ref, m); }); over.append(c); };
+              if (staff) hit(ys[i]);
+              if (tab && ref.str) hit(tabTop + (ref.str - 1) * gap);
+            }
+          });
+          if (tab) ev.graces.forEach((g, k) => g.notes.forEach((q) => q.str && over.append(svg('text', { x: cx - 3 - 11 * (ev.graces.length - k), y: tabTop + (q.str - 1) * gap + 3.5, class: 'gr' }, q.fret))));
+          const key = m.id + ':' + ev.t;
+          if (!places.has(key)) places.set(key, { x: cx, y: y0 + 4, row: ri });
+        }
+        if (b.bad) throw new Error('measure ' + m.id);
+      } catch (e) {
+        if (!b.bad) console.warn('score', e);
+        while (depth != null && ctx.groups.length > depth) ctx.closeGroup();
+        mg?.remove();
+        [base, under, over].forEach((g, i) => { while (g.childElementCount > kept[i]) g.lastChild.remove(); });
+        for (const k of [...places.keys()]) if (k.startsWith(m.id + ':')) places.delete(k);
+        for (const k in chain) delete chain[k];
+        const lines = (top, n, gap) => Array.from({ length: n }, (_, i) => svg('line', { x1: x, x2: x + w, y1: top + i * gap, y2: top + i * gap, stroke: 'var(--staff)' }));
+        under.append(...(staff ? lines(y0 + above, 5, 10) : []), ...(tab ? lines(tabTop, 6, gap) : []));
+        over.append(svg('text', { x: x + 2, y: y0 + above - (staff ? 10 : 6), class: 'mno' }, m.no || ''), svg('text', { x: x + w / 2, y: staff ? y0 + above + 24 : tabTop + gap * 2.5 + 4, 'text-anchor': 'middle', fill: 'currentColor', 'font-size': 13 }, 'can’t draw this measure'));
       }
+      if (ctx.groups && ctx.groups.length > depth) ctx.closeGroup();
       if (o.onMeasure) {
         const box = svg('rect', { x, y: y0, width: w, height: rowH - 8, class: 'mhit' + (o.sel && o.sel.li === m.li && o.sel.mi === m.mi ? ' on' : '') });
         box.addEventListener('click', () => o.onMeasure(m));

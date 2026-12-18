@@ -88,7 +88,8 @@ export function toMusicXML(piece) {
     if (!m.voices.length) x.push(el('note', null, el('rest', { measure: 'yes' }), tx('duration', d(big(m.len))), tx('voice', 1)));
     const back = [':|', ':|:', '|:|'].includes(m.bar), endStop = m.end && next?.end !== m.end, style = back || m.bar === '|]' ? 'light-heavy' : m.bar === '||' ? 'light-light' : null;
     if (style || endStop) x.push(el('barline', { location: 'right' }, style && tx('bar-style', style), endStop && el('ending', { number: m.end, type: m.end === 1 || back ? 'stop' : 'discontinue' }), back && '<repeat direction="backward"/>'));
-    body.push(`<measure number="${m.pickup ? 0 : m.no}"${m.pickup ? ' implicit="yes"' : ''}>\n${x.join('\n')}\n</measure>`);
+    const late = m.split === 2; // the second half of a measure split by a repeat: not counted, like a pickup
+    body.push(`<measure number="${m.pickup ? 0 : late ? m.no + 'X' : m.no}"${m.pickup || late ? ' implicit="yes"' : ''}>\n${x.join('\n')}\n</measure>`);
   });
 
   return [

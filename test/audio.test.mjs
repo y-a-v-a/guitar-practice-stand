@@ -2,7 +2,7 @@
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { installFakeAudio, learnPitches } from './fake-audio.mjs';
-import { assignTab, resolve, Q } from '../site/music.js';
+import { assignTab, resolve, unroll, Q } from '../site/music.js';
 
 const clock = installFakeAudio();
 const A = await import('../site/audio.js');
@@ -276,4 +276,83 @@ test('without Web Audio, start() returns false and pluck does nothing', async ()
     assert.equal(p.playing, false);
     assert.equal(fresh.pluck(60, 0), undefined);
   } finally { window.AudioContext = AC; }
+});
+
+/* ---------- fixed bugs ---------- */
+
+test('setTempo during a long note keeps the beat: the next note comes when the old count says, at the new rate', () => {
+  const ms = piece('4/4', ['C5:1', 'D5:4 E5:4 F5:4 G5:4']);
+  const r = play({ ms, bpm: 60 }, 1.5); // 1.38 beats into the whole note; the last event scheduled was the C at 0.12
+  r.p.setTempo(120);
+  clock.advance(4);
+  const d = clock.plucks.find((s) => s.midi === 62);
+  // 4 - 1.38 = 2.62 beats left at 2 beats a second
+  assert.ok(near(d.at - r.t0, 1.5 + 2.62 / 2, 0.02), `D5 at ${d.at - r.t0}`);
+  const t = r.of('slice').map((x) => x.at);
+  for (const g of t.slice(2).map((x, i) => x - t[i + 1])) assert.ok(near(g, 0.5, 0.02), `gaps ${t}`);
+});
+
+test('setTempo right after events were queued ahead keeps them, and the rest follow at the new rate', () => {
+  const ms = piece('4/4', ['C5:8 D5:8 E5:8 F5:8 G5:8 A5:8 B5:8 C6:8']);
+  const r = play({ ms, bpm: 120 }, 0.3); // eighths every 0.25 s; C, D and E are already queued
+  const queued = clock.plucks.length;
+  r.p.setTempo(60);
+  clock.advance(5);
+  const at = clock.plucks.map((s) => +(s.at - r.t0).toFixed(3));
+  assert.equal(at.length, 8);
+  const gaps = at.slice(queued).map((x, i) => +(x - at[queued - 1 + i]).toFixed(3));
+  assert.ok(gaps.every((g) => near(g, 0.5, 0.01)), `times ${at}`);
+});
+
+test('a section that starts on the second half of a tie strikes it, and holds what follows', () => {
+  const ms = piece('2/4', ['C5:2_', 'C5:2_', 'C5:4 D5:4']);
+  play({ ms: ms.slice(1), bpm: 60 }, 5);
+  assert.deepEqual(clock.plucks.map((s) => s.midi), [60, 62]);
+  const c = clock.plucks[0];
+  assert.ok(near(c.stopAt - c.at, 2 + 1 + 0.8, 1e-6), `C5 rings ${c.stopAt - c.at}`); // its own half note and the tied quarter
+  // the whole piece still strikes it once
+  play({ ms, bpm: 60 }, 7);
+  assert.deepEqual(clock.plucks.map((s) => s.midi), [60, 62]);
+  // stepping note by note: held() says which notes are struck in a run of measures
+  const second = ms[1].slices[0].notes[0];
+  assert.equal(A.held(second, ms), true);
+  assert.equal(A.held(second, ms.slice(1)), false);
+  assert.equal(A.held(ms[2].slices[0].notes[0], ms.slice(1)), true);
+  assert.equal(A.held(ms[0].slices[0].notes[0], ms), false);
+});
+
+test('ties in the played order: a tie into a 1st ending holds into the 2nd ending too, nothing is struck twice', () => {
+  const ms = A.joinTies(assignTab(resolve([{ key: 0, time: '2/4', measures: [{ v: ['C5:2'], bar: '|:' }, { v: ['D5:4 E5:4_'] }, { v: ['E5:4 F5:4'], bar: ':|', end: 1 }, { v: ['E5:4 G5:4'], end: 2 }] }])));
+  const order = unroll(ms);
+  assert.deepEqual(order.map((m) => m.mi), [0, 1, 2, 0, 1, 3]);
+  const plan = A.tiePlan(order);
+  const e1 = ms[2].slices[0].notes[0], e2 = ms[3].slices[0].notes[0], head = ms[1].slices[1].notes[0];
+  assert.equal(plan[2].get(e1), 0);
+  assert.equal(plan[5].get(e2), 0); // as written, the 2nd ending's E would be struck again
+  assert.equal(plan[1].get(head), 2 * Q);
+  assert.equal(plan[4].get(head), 2 * Q);
+  play({ ms: order, bpm: 60 }, 14);
+  assert.deepEqual(clock.plucks.map((s) => s.midi), [60, 62, 64, 65, 60, 62, 64, 67]);
+});
+
+test('stop() silences clicks already queued ahead, so a restart with a count-in does not overlap them', () => {
+  const ms = piece('4/4', ['C5:8 D5:8 E5:8 F5:8 G5:8 A5:8 B5:8 C6:8']);
+  const r = play({ ms, bpm: 240, count: true }, 0.2); // beats every 0.25 s, clicks queued 0.25 s ahead
+  const ahead = clock.clicks.filter((c) => c.at > clock.now);
+  assert.ok(ahead.length > 0, 'a click is queued ahead');
+  r.p.stop();
+  for (const c of ahead) assert.ok(c.stopAt <= clock.now + 1e-9, `click at ${c.at} still sounds`);
+});
+
+test('a change of meter keeps the written notes at their speed and clicks on each measure\'s own beats', () => {
+  const ms = A.joinTies(assignTab(resolve([{ key: 0, time: '2/4', measures: [{ v: ['C5:4 D5:4'] }, { v: ['E5:8 F5:8 G5:8 A5:8 B5:8 C6:8'], time: '6/8' }] }])));
+  assert.equal(ms[1].met.beat, 1.5 * Q);
+  assert.ok(ms.every((m) => m.tempoBeat === Q));
+  play({ ms, bpm: 60 }, 7);
+  // quarters a second in 2/4, eighths half a second in 6/8
+  roughly(clock.plucks.map((s) => s.at - clock.plucks[0].at), [0, 1, 2, 2.5, 3, 3.5, 4, 4.5], 1e-6, 'note times');
+  roughly(clock.clicks.map((c) => c.at - clock.clicks[0].at), [0, 1, 2, 3.5], 1e-6, 'click times'); // two quarters, then two dotted quarters
+  // a section in 6/8 is played at the same speed as in the whole piece
+  play({ ms: ms.slice(1), bpm: 60 }, 4);
+  roughly(clock.plucks.slice(0, 3).map((s) => s.at - clock.plucks[0].at), [0, 0.5, 1], 1e-6, 'section note times');
 });

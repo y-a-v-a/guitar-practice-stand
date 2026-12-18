@@ -746,7 +746,7 @@ function vPractice(piece) {
     player.stop();
     at = Math.max(0, Math.min(flat.length - 1, at + d));
     const { m, s } = flat[at];
-    for (const n of s.notes) if (!n.heldOver) A.pluck(n.midi + capo, null, 1.4, 0.5);
+    for (const n of s.notes) if (!A.held(n, ms)) A.pluck(n.midi + capo, null, 1.4, 0.5);
     score.cursor(m, s); show(); paint();
   }
   function speed(d) { pct = Math.max(25, Math.min(130, pct + d)); player.setTempo((piece.tempo * pct) / 100); if (isSec && step === 4 && st < 5) mark(piece, sec, { p: Math.min(100, pct) }); paint(); }
