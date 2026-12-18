@@ -340,7 +340,7 @@ export function sections(measures, size = 0) {
   let cur = [];
   const push = () => { if (cur.length) out.push(cur); cur = []; };
   measures.forEach((m, i) => {
-    if (cur.length && /^\|:/.test(m.bar)) push();
+    if (cur.some((x) => !x.pickup) && /^\|:/.test(m.bar)) push(); // a pickup stays with the repeat it leads into
     cur.push(m);
     const real = cur.filter((x) => !x.pickup).length;
     const hard = /(:\||\|\||\|\]|:\|:)$/.test(m.bar);

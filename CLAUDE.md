@@ -1,6 +1,6 @@
 # Guitar practice stand
 
-A web app, hosted as a claude.ai artifact, for learning short classical guitar pieces. Photograph a score, Claude reads it into notation, the app works out the tab, and the player learns it section by section. Used mostly on a phone, also on a Mac. The owner reads notation; tab is a convenience.
+A web app, hosted as a claude.ai artifact, for learning short classical guitar pieces. Photograph a score, Claude reads it into notation (or import MusicXML), the app works out the tab, and the player learns it section by section. Used mostly on a phone, also on a Mac. The owner reads notation; tab is a convenience.
 
 Started in a claude.ai chat on 2026-12-18 and moved here.
 
@@ -10,7 +10,7 @@ Started in a claude.ai chat on 2026-12-18 and moved here.
 - Always update this one. Saved pieces and progress belong to it and do not follow a new artifact.
 - `site/` is identical to live version `1797580119-c6e2`. Compare with the live files before the first publish in case it changed since.
 - Declared capabilities, all needed: `{"db":{},"assets":{},"user":{},"sample":{"images":true},"ui":{"claims":"all"}}`. Check they are still declared after publishing.
-- It was published as eight separate files. If the Artifact tool here takes several files, publish `site/`. If it takes only one HTML file, run `npm run build` and publish `dist/index.html`.
+- It was published as eight separate files; `site/musicxml.js` makes nine, so publish that one too. If the Artifact tool here takes several files, publish `site/`. If it takes only one HTML file, run `npm run build` and publish `dist/index.html`.
 
 ## Commands
 
@@ -32,6 +32,7 @@ No framework, plain ES modules in `site/`:
 - `scan.js`: straightens the photo, finds staves, cuts and cleans one strip per line.
 - `score.js`: notation (VexFlow) with tab, fretboard, rosette.
 - `audio.js`: Karplus-Strong string and the loop scheduler. Ties and slurs are marked in pure passes (`joinTies`, `markSlurs`); `strikes` says what a slice sounds like.
+- `musicxml.js`: MusicXML export (`toMusicXML`) and import (`fromMusicXML`, `readScore` for `.mxl`). Pure, its own small XML reader. Pitch is written in a G clef with octave change -1, so `<pitch>` is a token's octave minus one; import also takes a plain treble clef with `<transpose><octave-change>-1`. Import adds an accidental wherever `music.js` would otherwise resolve a different pitch, and takes string numbers from a tab staff or part.
 - `app.js`: storage, routing, views.
 - `vexflow.js`: vendored, vexflow 4.2.5 `build/cjs/vexflow-bravura.js`. Don't edit.
 
@@ -56,7 +57,8 @@ Per viewer, in `data/users/<id>/`: `piece-<id>` (lines, measures, settings, coac
 1. **Reading accuracy on real photos.** Only a generated score image and canned readings were tested. This is the biggest risk. First job: collect a few real photos with known-correct token text in `test/fixtures/`, then measure before changing the prompt.
 2. Saving, photo upload and the camera button inside the live artifact on a phone.
 3. Fingering on dense polyphonic pieces. Only simple textures were tried.
+4. MusicXML download inside the artifact frame (a sandboxed frame may drop it; Copy MusicXML then shows the text to copy by hand), and picking a `.musicxml` file on a phone (the file input drops `accept` on touch screens, since iOS greys out types it doesn't know). Import was tested only on hand-written files shaped like MuseScore exports.
 
 Capo: the score is read as written, tab frets count from the capo, fewer frets are left above it (`FRETS - capo`), and playback sounds `capo` semitones higher.
 
-Known gaps: no D.C./D.S./coda, tab doesn't keep a slur on one string, the capo isn't read from the photo, no export (MusicXML would be the useful one).
+Known gaps: no D.C./D.S./coda, tab doesn't keep a slur on one string, the capo isn't read from the photo or exported. MusicXML import keeps one part, one staff, four voices and 200 measures; it drops dynamics, articulations, lyrics, chord symbols, third endings and tuplets other than 3, 5, 6 and 7, and takes slurs over more than seven notes as phrasing. Lengths without a token become tied notes.

@@ -54,6 +54,7 @@ body[data-v=home] claude-header,body[data-v=piece] claude-header,body:not([data-
 #hero p{font-size:17px;max-width:34em}
 #hero button{background:var(--fink);color:var(--field);border-color:var(--fink)}#hero button+button{background:none;color:var(--fink)}
 @media(min-width:900px){#hero p{max-width:24em}#hero .wrap{grid-template-columns:minmax(0,10fr) minmax(0,11fr);gap:90px;align-items:center;min-height:420px;padding-block:40px}#art{order:2;height:100%;margin:0;overflow:visible}#art svg.g{left:max(62%,420px);width:1060px;transform:translate(-50%,-50%) scaleX(-1)}#art+div{z-index:1}}
+#hero .flag{color:inherit;font-weight:600}
 #list{display:grid;gap:0;margin-top:8px}
 .piece{display:grid;grid-template-columns:84px 1fr;gap:14px;align-items:center;text-align:start;border:0;border-bottom:1.5px solid var(--line);border-radius:0;padding:14px 0;font-weight:400;width:100%}
 .piece b{font:700 20px/1.15 Sansita,Georgia,serif;display:block}
@@ -62,9 +63,10 @@ body[data-v=home] claude-header,body[data-v=piece] claude-header,body:not([data-
   <div id="art" aria-hidden="true"></div>
   <div>
     <h1>Guitar practice stand</h1>
-    <p style="margin:12px 0 18px">Photograph a score of up to three pages. It is read into notation and tab, cut into short sections, and you learn them one step at a time.</p>
-    <div class="row"><button id="shoot">Take a photo</button><button id="choose">Choose images</button></div>
+    <p style="margin:12px 0 18px">Photograph a score of up to three pages, or import a MusicXML file. It is read into notation and tab, cut into short sections, and you learn them one step at a time.</p>
+    <div class="row"><button id="shoot">Take a photo</button><button id="choose">Choose images</button><button id="import">Import MusicXML</button></div>
     <p class="small" id="noread" style="margin-top:12px" hidden></p>
+    <p class="flag" id="xmlmsg" role="alert" style="margin-top:12px" hidden></p>
   </div>
 </div></section>
 <section class="wrap" style="padding-block:26px 60px"><h2>Your pieces</h2><p class="mut small" id="saved" style="margin-top:4px"></p><div id="list"></div></section>
@@ -135,6 +137,7 @@ body[data-v=home] claude-header,body[data-v=piece] claude-header,body:not([data-
 <main id="main" hidden></main>
 <input type="file" id="cam" accept="image/*" capture="environment" hidden>
 <input type="file" id="pick" accept="image/*" multiple hidden>
+<input type="file" id="xmlin" accept=".musicxml,.xml,.mxl,application/vnd.recordare.musicxml+xml,application/vnd.recordare.musicxml" hidden>
 <script src="vexflow.js"></script>
 <script type="module" src="app.js"></script>
 </body>

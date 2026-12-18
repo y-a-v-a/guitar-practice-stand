@@ -2,6 +2,7 @@ import * as M from './music.js';
 import * as S from './score.js';
 import * as A from './audio.js';
 import * as P from './scan.js';
+import * as X from './musicxml.js';
 import { PROMPT, HEADER, coachPrompt } from './prompts.js';
 
 /* ---------- small helpers ---------- */
@@ -213,6 +214,7 @@ function art() {
 $('art').append(art());
 
 function vHome() {
+  ui.imported = null;
   const list = [...pieces.values()].sort((a, b) => (progs.get(b.id)?.last || b.created) - (progs.get(a.id)?.last || a.created) || a.id.localeCompare(b.id));
   const mine = list.filter((p) => !p.example);
   $('list').replaceChildren(
@@ -324,6 +326,37 @@ function vScan() {
   }
 }
 
+/* ---------- MusicXML ---------- */
+
+$('import').onclick = () => $('xmlin').click();
+if (matchMedia('(pointer:coarse)').matches) $('xmlin').removeAttribute('accept'); // phones grey out file types they don't know
+$('xmlin').onchange = async (e) => {
+  const f = e.target.files[0], say = (t) => { $('xmlmsg').hidden = !t; $('xmlmsg').textContent = t; };
+  e.target.value = '';
+  if (!f) return;
+  say('');
+  let r = null;
+  try { if (f.size < 3e7) r = X.fromMusicXML(await X.readScore(await f.arrayBuffer())); } catch (err) { console.warn('import', err); }
+  if (!r?.lines.length) return say(`${r?.warnings[0] || 'That file could not be opened.'} Choose a MusicXML file: .musicxml, .xml or .mxl.`);
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  const piece = { kind: 'piece', id, title: r.title || f.name.replace(/\.(musicxml|xml|mxl)$/i, '').slice(0, 80), composer: r.composer, tempo: r.tempo, tuning: r.tuning, size: 0, order: 'start', created: Date.now(), lines: r.lines };
+  fresh.add(id);
+  save(piece);
+  ui.imported = { id, warnings: r.warnings };
+  go('piece', id);
+};
+function xmlOut(piece) {
+  const out = h('div', { class: 'small', role: 'status', style: 'margin-top:8px' }), name = (piece.title || 'Untitled piece').replace(/[\\/:*?"<>|]+/g, '').trim().slice(0, 60) + '.musicxml';
+  const show = (text) => { const t = h('textarea', { id: 'xmlout', rows: 6, readonly: true, spellcheck: 'false', 'aria-label': 'MusicXML' }); t.value = text; out.replaceChildren(h('p', {}, `Copying isn’t allowed here. Select the text below, copy it and save it as ${name}.`), t); t.select(); };
+  return h('div', { style: 'margin-top:26px' }, h('div', { class: 'row' },
+    btn('Download MusicXML', () => {
+      const url = URL.createObjectURL(new Blob([X.toMusicXML(piece)], { type: 'application/vnd.recordare.musicxml+xml' })), a = h('a', { href: url, download: name, hidden: true });
+      document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+      out.replaceChildren(h('p', { class: 'mut' }, 'If no file was saved, use Copy MusicXML.'));
+    }),
+    btn('Copy MusicXML', async () => { const text = X.toMusicXML(piece); try { await navigator.clipboard.writeText(text); out.replaceChildren(h('p', { class: 'mut' }, `Copied. Paste it into a file named ${name}.`)); } catch { show(text); } })), out);
+}
+
 /* ---------- reading with Claude ---------- */
 
 const reading = new Map(), tops = new Map();
@@ -413,8 +446,9 @@ function vCheck(piece) {
   const top = h('div', {}), host = h('div', {}), edit = h('div', { id: 'edit', hidden: true }), cells = [], sheets = [];
   const title = h('input', { id: 'f-title', value: piece.title, placeholder: 'Title', onchange: (e) => { piece.title = e.target.value.trim(); $('where').textContent = piece.title || 'Untitled piece'; save(piece); } });
   const comp = h('input', { id: 'f-comp', value: piece.composer, onchange: (e) => { piece.composer = e.target.value.trim(); save(piece); } });
-  $('main').append(h('section', { class: 'wrap' }, h('h1', {}, 'Compare with the photo'),
-    h('p', { style: 'margin:10px 0 14px;max-width:62ch' }, 'Claude reads most notes well but not all of them, above all in dense chords. Play a line or compare it with the strip above it, and tap any note to correct it.'),
+  const photo = piece.lines.some((_, li) => stripSrc(piece, li));
+  $('main').append(h('section', { class: 'wrap' }, h('h1', {}, photo ? 'Compare with the photo' : 'Check the notes'),
+    h('p', { style: 'margin:10px 0 14px;max-width:62ch' }, photo ? 'Claude reads most notes well but not all of them, above all in dense chords. Play a line or compare it with the strip above it, and tap any note to correct it.' : 'Play a line to hear it, and tap any note to correct it.'),
     h('div', { class: 'set' }, h('label', {}, 'Title', title), h('label', {}, 'Composer', comp)), top, host), edit);
 
   const io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { const li = cells.indexOf(e.target); if (li >= 0 && !e.target.drawn) { e.target.drawn = true; sheet(li); } } }), { rootMargin: '500px' });
@@ -563,6 +597,7 @@ function vPiece(piece) {
       h('div', { style: 'width:100%' }, h('h1', {}, piece.title || 'Untitled piece'), piece.composer && h('p', { style: 'margin-top:6px' }, piece.composer),
         h('h2', { style: 'margin:20px 0 2px' }, 'Do this today'), t.map((x) => item(x.name, x.sub, () => open(piece.id, x)))))),
     h('section', { class: 'wrap' },
+      ui.imported?.id === piece.id && ui.imported.warnings.length > 0 && h('div', { class: 'note', style: 'margin-bottom:20px' }, h('p', {}, 'Imported from MusicXML, with these changes:'), ui.imported.warnings.map((w) => h('p', { class: 'flag' }, w))),
       (left > 0 || flags > 0) && h('div', { class: 'note', style: 'margin-bottom:20px' }, h('p', {}, left ? `${left} of ${piece.lines.length} lines are not read yet.` : `${flags} ${flags === 1 ? 'measure looks' : 'measures look'} misread.`), btn(left ? 'Go to the reading' : 'Check them against the photo', () => go('check', piece.id), 'txt')),
       h('h2', {}, 'All sections'), secs.map((s, i) => item(s.name, `${status(prog, s)}. ${cap1(s.why.join(', '))}.`, () => open(piece.id, { kind: 'sec', i }))),
       h('div', { class: 'row', style: 'margin-block:16px 30px' }, btn('Play the whole piece', () => open(piece.id, { kind: 'run', i: 0 })), btn('Check or correct notes', () => go('check', piece.id))),
@@ -573,6 +608,7 @@ function vPiece(piece) {
         sel('Capo', 's-capo', Array.from({ length: 10 }, (_, i) => [String(i), i ? `Fret ${i}` : 'None']), String(M.capoOf(piece)), (v) => { if (+v) piece.capo = +v; else delete piece.capo; }),
         sel('Section length', 's-size', [['0', 'Automatic'], ['1', '1 measure'], ['2', '2 measures'], ['4', '4 measures'], ['8', '8 measures']], String(piece.size), (v) => { piece.size = +v; }),
         sel('Learning order', 's-order', [['start', 'From the start'], ['hard', 'Hardest first']], piece.order, (v) => { piece.order = v; })),
+      xmlOut(piece),
       h('div', { class: 'row', style: 'margin-top:26px' }, confirmBtn('Reset progress', 'Reset all progress?', () => { progs.delete(piece.id); save({ kind: 'prog', id: piece.id, m: {}, j: {} }); render(); }), !piece.example && confirmBtn('Delete piece', 'Delete for good?', () => remove(piece)))));
   function sel(name, id, opts, val, set) { return h('label', {}, name, h('select', { id, onchange: (e) => { set(e.target.value); save(piece); const y = scrollY; render(); scrollTo(0, y); } }, opts.map(([v, t]) => h('option', { value: v, selected: v === val }, t)))); }
 }
