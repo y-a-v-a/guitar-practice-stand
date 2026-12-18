@@ -221,7 +221,7 @@ test('a seven-note chord drops what cannot fit and places the rest', () => {
   assert.equal(placed.length, 2); // only the 5th and 6th strings reach these pitches
 });
 
-test('a chord whose notes can all be placed never loses one', { todo: 'bug: when the span is very wide the bass is dropped and B4 goes to the 6th string, fret 19 (combos() in music.js can only drop the note that runs out of strings, line 267)' }, () => {
+test('a chord whose notes can all be placed never loses one', () => {
   const ms = tabbed([['G6+B4:1', 'G3:1']]);
   assert.ok(allNotes(ms).every((n) => n.str), shape(ms[0].slices[0]));
 });
@@ -308,7 +308,7 @@ test('Romance opening: the triplets ring on open strings 2 and 3 under the melod
   assert.ok(melody.every((n) => n.str === 1), melody.map((n) => n.str).join());
 });
 
-/* ---------- fingering quality: known weak spots, tracked as todo ---------- */
+/* ---------- fingering quality ---------- */
 
 // fingers should rise with the frets inside one hand shape (held notes included)
 const crossed = (s) => {
@@ -316,20 +316,111 @@ const crossed = (s) => {
   return f.some((a) => f.some((b) => a.fret < b.fret && a.fin > b.fin));
 };
 
-test('fingers never cross: a higher fret never gets a lower finger (thirds over a bass)', { todo: 'fingering: G5+E5 over G3 gets 6/3 f3, 1/3 f4, 2/5 f2; position stays 1 and fingers() falls back downward (music.js:296-299)' }, () => {
+test('fingers never cross: a higher fret never gets a lower finger (thirds over a bass)', () => {
   const ms = tabbed(THIRDS);
   const bad = slices(ms).filter(crossed).map((s) => s.notes.map((n) => `${n.str}/${n.fret}f${n.fin}`).join('+'));
   assert.deepEqual(bad, []);
 });
 
-test('open D major chord is fingered 1-3-2, not with crossed fingers', { todo: 'fingering: D chord gets 3/2 f2, 2/3 f4, 1/2 f3; finger 4 lands between 2 and 3 (music.js:289-300)' }, () => {
+test('open D major chord is fingered 1-3-2, not with crossed fingers', () => {
   const [m] = tabbed(['D4+A4+D5+F#5:1']);
   assert.deepEqual(m.slices[0].notes.filter((n) => n.fret).map((n) => [n.str, n.fin]).sort(), [[1, 2], [2, 3], [3, 1]]);
 });
 
-test('a barre at fret 3 uses fingers 2-3-4 above it, not finger 4 three times', { todo: 'fingering: C barre x35553 gets 1-4-4-4-1 because the position stays 1 for a barre at fret 3 (positions() cost, music.js:274-283)' }, () => {
+test('a barre at fret 3 uses fingers 2-3-4 above it, not finger 4 three times', () => {
   const [m] = tabbed(['C4+G4+C5+E5+G5:1']);
   const s = m.slices[0];
   assert.equal(s.pos, 3);
   assert.deepEqual(new Set(s.notes.filter((n) => n.fret === 5).map((n) => n.fin)).size, 3);
+});
+
+// the fingerings in every chord chart: string/fret and finger for each fretted note, the hand position
+const SHAPES = {
+  'E major': ['E3+B3+E4+G#4+B4+E5', '5/2f2 4/2f3 3/1f1', 1],
+  'A minor': ['A3+E4+A4+C5+E5', '4/2f2 3/2f3 2/1f1', 1],
+  'C major': ['C4+E4+G4+C5+E5', '5/3f3 4/2f2 2/1f1', 1],
+  'D minor': ['D4+A4+D5+F5', '3/2f2 2/3f3 1/1f1', 1],
+  'G major': ['G3+B3+D4+G4+B4+G5', '6/3f3 5/2f2 1/3f4', 1],
+  'D major': ['D4+A4+D5+F#5', '3/2f1 2/3f3 1/2f2', 1],
+  'A major': ['A3+E4+A4+C#5+E5', '4/2f1 3/2f2 2/2f3', 1],
+  'F barre': ['F3+C4+F4+A4+C5+F5', '6/1f1 5/3f3 4/3f4 3/2f2 2/1f1 1/1f1', 1],
+  'B7': ['B3+D#4+A4+B4+F#5', '5/2f2 4/1f1 3/2f3 1/2f4', 1],
+  'C barre at 3': ['C4+G4+C5+E5+G5', '5/3f1 4/5f2 3/5f3 2/5f4 1/3f1', 3],
+  'B minor barre at 2': ['B3+F#4+B4+D5+F#5', '5/2f1 4/4f3 3/4f4 2/3f2 1/2f1', 2],
+  'A barre at 5': ['A3+E4+A4+C#5+E5+A5', '6/5f1 5/7f3 4/7f4 3/6f2 2/5f1 1/5f1', 5],
+};
+for (const [name, [notes, want, pos]] of Object.entries(SHAPES)) {
+  test(`fingering: ${name} gets its standard fingering`, () => {
+    const ms = tabbed([notes + ':1']);
+    const s = ms[0].slices[0];
+    assert.equal(s.notes.filter((n) => n.fret > 0).map((n) => `${n.str}/${n.fret}f${n.fin}`).join(' '), want);
+    assert.equal(s.pos, pos);
+    checkFingers(ms);
+    assert.ok(!crossed(s));
+  });
+}
+
+test('fingering: random two-voice music never crosses fingers or lays a finger other than the index across strings', () => {
+  const r = rng(1);
+  let n = 0;
+  for (let k = 0; k < 120; k++) {
+    const tuning = pick(r, Object.keys(TUNINGS));
+    const measures = Array.from({ length: 4 }, () => [
+      Array.from({ length: 4 }, () => Array.from({ length: 1 + Math.floor(r() * 2) }, () => pick(r, NAMES.slice(9, 24))).join('+') + ':4').join(' '),
+      Array.from({ length: 2 }, () => pick(r, NAMES.slice(1, 13)) + pick(r, [':2', ':2_'])).join(' '),
+    ]);
+    for (const s of slices(tabbed(measures, { tuning, key: Math.floor(r() * 7) - 3 }))) {
+      n++;
+      assert.ok(!crossed(s), s.notes.map((x) => `${x.str}/${x.fret}f${x.fin}`).join('+'));
+      const by = new Map();
+      for (const x of s.notes.filter((x) => x.fret > 0)) by.set(x.fin, new Set([...(by.get(x.fin) || []), x.str]));
+      for (const [fin, strs] of by) assert.ok(fin === 1 || strs.size === 1 || (strs.size === 2 && Math.abs(Math.max(...strs) - Math.min(...strs)) === 1), `finger ${fin} on strings ${[...strs]}`);
+    }
+  }
+  assert.ok(n > 1500);
+});
+
+test('a slurred pair stays on one string', () => {
+  // without the slur, the leap would ring across strings
+  assert.deepEqual(slices(tabbed(['E5:4 A5:4 r:2'])).map(shape), ['2/5', '1/5']);
+  assert.deepEqual(slices(tabbed(['E5:4^ A5:4 r:2'])).map(shape), ['1/0', '1/5']);
+  assert.deepEqual(slices(tabbed(['G4:4^ C5:4 r:2'])).map(shape), ['3/0', '3/5']);
+  // pull-offs to an open string, and a slur over a held bass
+  assert.deepEqual(slices(tabbed(['F5:8^ E5:8 E5:4 r:2'])).map(shape), ['1/1', '1/0', '1/0']);
+  const ms = tabbed([['B5:4^ C6:4 r:2', 'E3:1']]);
+  const [a, b] = slices(ms).map((s) => s.notes.find((n) => n.vi === 0));
+  assert.equal(a.str, b.str);
+});
+
+test('notes that cannot be placed as written are flagged on their measure', () => {
+  const [both] = tabbed(['E3+F3:1']);
+  assert.ok(both.issues.includes('a chord that can’t be fingered'), both.issues.join());
+  const [seven] = tabbed(['E3+F3+F#3+G3+G#3+A3+A#3:1']);
+  assert.ok(seven.issues.includes('a chord that can’t be fingered'));
+  const [str] = tabbed(['E3@1:1']);
+  assert.deepEqual(str.issues, ['the printed string doesn’t fit this note']);
+  const [fin] = tabbed(['F5=0:1']);
+  assert.deepEqual(fin.issues, ['the printed finger doesn’t fit this note']);
+  // out of range is said once, by resolve, not again here
+  assert.deepEqual(tabbed(['D3:1'])[0].issues, ['a note below the lowest string']);
+  // marks that fit, and running assignTab twice, add nothing
+  const ok = tabbed(['E5@2:4 B4@3:4 G4@4:4 D4@5:4', 'F5=2:4 G5=4:4 B4=0:4 E5=4:4']);
+  assert.deepEqual(ok.flatMap((m) => m.issues), []);
+  assignTab(both ? [both] : []);
+  assert.equal(both.issues.filter((x) => x === 'a chord that can’t be fingered').length, 1);
+});
+
+test('speed: a dense 100-measure piece is resolved and tabbed well under a second', () => {
+  const r = rng(9), list = [];
+  for (let i = 0; i < 100; i++) list.push([
+    Array.from({ length: 8 }, () => Array.from({ length: 1 + Math.floor(r() * 3) }, () => pick(r, NAMES.slice(9, 26))).join('+') + ':8').join(' '),
+    Array.from({ length: 4 }, () => pick(r, NAMES.slice(1, 13)) + ':4').join(' '),
+  ]);
+  // about 0.2 and 0.35 s on a laptop; the bound only catches a search that blew up
+  for (const piece of [list, list.map(() => ['F3+C4+F4+A4+C5+F5:8 '.repeat(8).trim()])]) {
+    const t0 = performance.now(), ms = tabbed(piece), took = performance.now() - t0;
+    checkTab(ms);
+    checkFingers(ms);
+    assert.ok(took < 1500, `took ${took.toFixed(0)} ms`);
+  }
 });

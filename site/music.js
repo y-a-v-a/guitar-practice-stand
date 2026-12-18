@@ -57,11 +57,13 @@ export function keyAlter(step, key) {
   return i < Math.abs(key) ? Math.sign(key) : 0;
 }
 export const KEY_SPEC = (k) => ({ '-7': 'Cb', '-6': 'Gb', '-5': 'Db', '-4': 'Ab', '-3': 'Eb', '-2': 'Bb', '-1': 'F', 0: 'C', 1: 'G', 2: 'D', 3: 'A', 4: 'E', 5: 'B', 6: 'F#', 7: 'C#' })[k] || 'C';
+// A meter that can't be counted (0/4, 99/1, 4/3) is read as 4/4; ok says whether it was usable.
 export function meter(t) {
   const m = /^(\d+)\/(\d+)$/.exec(t || '');
-  const n = m ? +m[1] : 4, d = m ? +m[2] : 4;
+  const ok = !!m && +m[1] >= 1 && +m[1] <= 32 && [1, 2, 4, 8, 16, 32].includes(+m[2]);
+  const n = ok ? +m[1] : 4, d = ok ? +m[2] : 4;
   const compound = d >= 8 && n % 3 === 0 && n > 3;
-  return { n, d, len: (n * Q * 4) / d, beat: compound ? (3 * Q * 4) / d : (Q * 4) / d, compound };
+  return { n, d, len: (n * Q * 4) / d, beat: compound ? (3 * Q * 4) / d : (Q * 4) / d, compound, ok };
 }
 
 /* ---------- a whole piece, resolved ---------- */
@@ -70,22 +72,27 @@ export const FRETS = 19;
 export const capoOf = (p) => (Number.isInteger(p?.capo) && p.capo > 0 && p.capo < 10 ? p.capo : 0);
 
 // lines: [{key, time, measures:[{v:[..], key?, time?, bar?, end?, pos?}]}]
+// Never throws on odd stored shapes: a measure that isn't an object is left out, a string v is one voice.
+// A measure split by a repeat or double barline is two partial measures that add up to the meter: neither is
+// flagged, each takes its real length, and both carry the printed number (ids stay li.mi).
 export function resolve(lines, tuning = 'std', capo = 0) {
-  const out = [];
-  let key = 0, time = '4/4', at = 0, number = 1, carry = {};
+  const raw = [];
+  let key = 0, time = '4/4', carry = {};
   const open = TUNINGS[tuning] || TUNINGS.std;
   const low = open.midi[5], high = open.midi[0] + FRETS - capo;
-  lines.forEach((line, li) => {
-    if (!line || !line.measures) return;
+  const setTime = (t, issues) => { if (!t) return; if (meter(t).ok) time = t; else issues.push(`can't count the time signature “${String(t).slice(0, 8)}”`); };
+  (Array.isArray(lines) ? lines : []).forEach((line, li) => {
+    if (!line || !Array.isArray(line.measures)) return;
+    const lineIssues = [];
     if (Number.isFinite(line.key)) key = line.key;
-    if (line.time) time = line.time;
+    setTime(line.time, lineIssues);
     line.measures.forEach((src, mi) => {
-      const keyWas = key, timeWas = time;
+      if (!src || typeof src !== 'object') return;
+      const issues = lineIssues.splice(0), voices = [];
       if (Number.isFinite(src.key)) key = src.key;
-      if (src.time) time = src.time;
+      setTime(src.time, issues);
       const met = meter(time);
-      const issues = [], voices = [];
-      (src.v || []).forEach((text, vi) => {
+      (Array.isArray(src.v) ? src.v : typeof src.v === 'string' ? [src.v] : []).forEach((text, vi) => {
         const events = [];
         let t = 0, graces = [];
         splitVoice(text).forEach((raw, ti) => {
@@ -101,41 +108,53 @@ export function resolve(lines, tuning = 'std', capo = 0) {
         if (events.length) voices.push({ vi, events, total: Math.round(t) });
       });
 
-      // accidentals: printed one, else earlier in this measure, else tied over, else the key
+      // accidentals: printed one, else earlier in this measure, else tied over (same voice, first beat), else the key
       const seen = {}, all = voices.flatMap((v) => v.events).sort((a, b) => a.t - b.t || a.vi - b.vi), next = {};
+      const longest = Math.max(0, ...voices.map((v) => v.total));
       for (const ev of all) {
         for (const g of ev.graces) for (const n of g.notes) alter(n, seen, key, {});
         for (const n of ev.notes) {
-          alter(n, seen, key, ev.t === 0 ? carry : {});
+          alter(n, seen, key, ev.t === 0 ? carry[ev.vi] || {} : {});
           if (n.midi < low) issues.push('a note below the lowest string');
           if (n.midi > high) issues.push('a note above the fretboard');
-          if (ev.tie && ev.t + ev.ticks >= Math.max(...voices.map((v) => v.total)) - 1) next[n.step + n.oct] = n.alter;
+          if (ev.tie && ev.t + ev.ticks >= longest - 1) (next[ev.vi] ||= {})[n.step + n.oct] = n.alter;
         }
       }
       carry = next;
-
-      const longest = Math.max(0, ...voices.map((v) => v.total));
-      const first = out.length === 0;
-      const pickup = first && longest > 0 && longest < met.len - 1;
-      const len = pickup ? longest : Math.max(longest, met.len);
-      const beats = (x) => +(x / met.beat).toFixed(2);
-      const splits = /^(:\||\|\||\|:|:\|:)$/.test(src.bar || '') || /(:\||\|\||:\|:)$/.test(out.at(-1)?.bar || '');
-      for (const v of voices) {
-        if (pickup || splits) continue;
-        if (Math.abs(v.total - met.len) > 2) issues.push(`voice ${v.vi + 1} adds up to ${beats(v.total)} beats instead of ${beats(met.len)}`);
-      }
       if (!voices.length) issues.push('nothing read here');
-      const realLen = splits && longest ? longest : len;
-
-      out.push({
-        id: li + '.' + mi, li, mi, at, len: realLen, key, time, met, pickup,
-        no: pickup ? 0 : number, showKey: first || key !== keyWas, showTime: first || time !== timeWas,
-        bar: src.bar || '', end: src.end || 0, pos: src.pos || '', unsure: !!src.unsure, issues: [...new Set(issues)], voices, slices: slice(voices, realLen),
-      });
-      if (!pickup) number++;
-      at += realLen;
+      raw.push({ li, mi, key, time, met, src, issues, voices, longest });
     });
   });
+
+  // pair up the two halves of a measure split by a repeat or double barline
+  const partial = (r) => r.longest > 0 && r.longest < r.met.len - 1;
+  const half = new Array(raw.length).fill(0);
+  raw.forEach((r, i) => {
+    const b = raw[i + 1];
+    if (i === 0 || half[i] || !b || !partial(r) || !partial(b) || r.met.len !== b.met.len) return;
+    if (!/(:\|:?|\|\|)$/.test(String(r.src.bar || '')) && !/^\|:/.test(String(b.src.bar || ''))) return;
+    if (Math.abs(r.longest + b.longest - r.met.len) <= 2) { half[i] = 1; half[i + 1] = 2; }
+  });
+
+  const out = [];
+  let at = 0, number = 1;
+  raw.forEach((r, i) => {
+    const { li, mi, key, time, met, src, issues, voices, longest } = r, prev = out.at(-1);
+    const pickup = i === 0 && partial(r);
+    const len = pickup || half[i] ? longest : Math.max(longest, met.len), beats = (x) => +(x / met.beat).toFixed(2);
+    const want = half[i] ? len : met.len;
+    for (const v of voices) if (!pickup && Math.abs(v.total - want) > 2) issues.push(`voice ${v.vi + 1} adds up to ${beats(v.total)} beats instead of ${beats(want)}`);
+    if (half[i] === 2) number--;
+    out.push({
+      id: li + '.' + mi, li, mi, at, len, key, time, met, pickup, split: half[i],
+      no: pickup ? 0 : number, showKey: !prev || key !== prev.key, showTime: !prev || time !== prev.time,
+      bar: String(src.bar || ''), end: +src.end === 1 || +src.end === 2 ? +src.end : 0, pos: String(src.pos || ''), unsure: !!src.unsure, issues: [...new Set(issues)], voices, slices: slice(voices, len),
+    });
+    if (!pickup) number++;
+    at += len;
+  });
+  const beat = out.find((m) => !m.pickup)?.met.beat ?? out[0]?.met.beat;
+  for (const m of out) m.tempoBeat = beat; // the tempo counts beats of the first full measure's meter, see Player
   return out;
 }
 
@@ -169,16 +188,24 @@ export function assignTab(measures, tuning = 'std', capo = 0) {
   const open = (TUNINGS[tuning] || TUNINGS.std).midi, top = FRETS - capo;
   const slices = [];
   for (const m of measures) for (const s of m.slices) slices.push({ s, t: m.at + s.t });
+  // a slur (^) is played by the left hand, so on one string: remember which pitch each slurred note comes from
+  const from = new Map(), last = new Map();
+  for (const m of measures) for (const v of m.voices) for (const ev of v.events) {
+    const p = last.get(v.vi);
+    if (p?.slur && p.notes.length === 1 && ev.notes.length === 1) from.set(ev.notes[0], p.notes[0].midi);
+    last.set(v.vi, ev.rest ? null : ev);
+  }
   let beam = [{ cost: 0, pos: 1, held: [], prev: null, combo: null, last: null }];
   let tied = new Map();
 
   for (const { s, t } of slices) {
     const uniq = new Map();
     for (const n of s.notes) {
-      const u = uniq.get(n.midi) || { midi: n.midi, dur: 0, string: 0, finger: null, vi: n.vi };
+      const u = uniq.get(n.midi) || { midi: n.midi, dur: 0, string: 0, finger: null, vi: n.vi, from: null };
       u.dur = Math.max(u.dur, n.dur);
       u.string ||= n.string;
       u.finger ??= n.finger;
+      u.from ??= from.get(n) ?? null;
       uniq.set(n.midi, u);
     }
     const notes = [...uniq.values()].sort((a, b) => b.midi - a.midi);
@@ -186,21 +213,27 @@ export function assignTab(measures, tuning = 'std', capo = 0) {
     const next = [];
     for (const st of beam) {
       const held = st.held.filter((h) => h.end > t + 2);
-      for (const c of cands) for (const p of positions(c, st.pos)) {
-        let cost = st.cost + c.cost + p.cost;
-        const d = Math.abs(p.pos - st.pos);
-        if (d) cost += 1 + 0.55 * d;
-        if (c.fretted) cost += 0.1 * (p.pos - 1);
-        for (const h of held) {
-          const same = c.notes.find((n) => n.string === h.string);
-          const left = Math.min(4, (h.end - t) / Q);
-          if (same && !(tied.has(h.midi) && same.midi === h.midi)) cost += 1.2 + 1.3 * left;
-          else if (h.fret && c.fretted && (h.fret < p.pos || h.fret > p.pos + 4)) cost += 1 + 0.8 * left;
+      for (const c of cands) {
+        const still = held.filter((h) => h.fret && !c.notes.some((n) => n.string === h.string));
+        const need = still.length && c.fretted ? fingersNeeded([...still, ...c.notes]) : 0;
+        for (const p of positions(c, st.pos)) {
+          let cost = st.cost + c.cost + p.cost;
+          const d = Math.abs(p.pos - st.pos);
+          if (d) cost += 1 + 0.55 * d;
+          if (c.fretted) cost += 0.1 * (p.pos - 1);
+          if (need > 4) cost += 4 * (need - 4); // the held notes and the new ones need more than four fingers
+          for (const h of held) {
+            const same = c.notes.find((n) => n.string === h.string);
+            const left = Math.min(4, (h.end - t) / Q);
+            if (same && !(tied.has(h.midi) && same.midi === h.midi)) cost += 1.2 + 1.3 * left;
+            else if (h.fret && c.fretted && (h.fret < p.pos || h.fret > p.pos + 4)) cost += 1 + 0.8 * left;
+          }
+          if (st.last && c.notes.length === 1 && st.last.length === 1) cost += 0.12 * Math.abs(c.notes[0].string - st.last[0].string);
+          if (st.last) for (const n of c.notes) if (n.from == null && st.last.some((l) => l.string === n.string && Math.abs(l.midi - n.midi) > 3)) cost += 1.5; // leaps should ring across strings
+          for (const n of c.notes) if (tied.has(n.midi)) { const h = st.held.find((x) => x.midi === n.midi); if (h && h.string !== n.string) cost += 30; }
+          for (const n of c.notes) if (n.from != null) { const h = st.held.find((x) => x.midi === n.from); if (h && h.string !== n.string) cost += 8; } // a slur stays on its string
+          next.push({ cost, pos: p.pos, prev: st, combo: c, last: c.notes, h: held });
         }
-        if (st.last && c.notes.length === 1 && st.last.length === 1) cost += 0.12 * Math.abs(c.notes[0].string - st.last[0].string);
-        if (st.last) for (const n of c.notes) if (st.last.some((l) => l.string === n.string && Math.abs(l.midi - n.midi) > 3)) cost += 1.5; // leaps should ring across strings
-        for (const n of c.notes) if (tied.has(n.midi)) { const h = st.held.find((x) => x.midi === n.midi); if (h && h.string !== n.string) cost += 30; }
-        next.push({ cost, pos: p.pos, prev: st, combo: c, last: c.notes, h: held });
       }
     }
     next.sort((a, b) => a.cost - b.cost);
@@ -231,6 +264,16 @@ export function assignTab(measures, tuning = 'std', capo = 0) {
   }
   fingers(slices);
   for (const m of measures) for (const v of m.voices) for (const ev of v.events) for (const g of ev.graces) for (const n of g.notes) graceTab(n, ev.notes[0], open, top);
+
+  // what could not be placed as written is flagged on its measure
+  for (const m of measures) {
+    const flag = (x) => { if (!m.issues.includes(x)) m.issues.push(x); };
+    for (const s of m.slices) for (const n of s.notes) {
+      if (!n.str && open.some((o) => n.midi - o >= 0 && n.midi - o <= top)) flag('a chord that can’t be fingered');
+      if (n.str && n.string && n.str !== n.string) flag('the printed string doesn’t fit this note');
+      if (n.str && n.finger != null && (n.finger === 0 ? n.fret > 0 : n.fret === 0 || n.fin !== n.finger)) flag('the printed finger doesn’t fit this note');
+    }
+  }
   return measures;
 }
 
@@ -250,7 +293,7 @@ function combos(notes, open, top) {
       if (n.string && n.string !== i + 1) c += 40;
       if (n.finger === 0 && f) c += 20;
       if (n.finger > 0 && !f) c += 20;
-      list.push({ midi: n.midi, dur: n.dur, string: i + 1, fret: f, finger: n.finger, cost: c });
+      list.push({ midi: n.midi, dur: n.dur, string: i + 1, fret: f, finger: n.finger, from: n.from, cost: c });
     }
     return list;
   });
@@ -268,45 +311,122 @@ function combos(notes, open, top) {
     }
     let any = false;
     for (const o of opts[i]) if (!used.includes(o.string)) { any = true; go(i + 1, [...used, o.string], [...acc, o], cost + o.cost); }
-    if (!any) go(i + 1, used, acc, cost + 25);
+    if (!any) go(i + 1, used, acc, cost + 400); // dropping a note is worse than any stretch, so only a note with no string left is lost
   };
   go(0, [], [], 0);
   out.sort((a, b) => a.cost - b.cost);
   return out.slice(0, 28);
 }
 
+// fingers a set of fretted notes needs at least: one for the lowest fret (a barre if need be), one per note above it
+function fingersNeeded(notes) {
+  const fr = notes.filter((n) => n.fret > 0).map((n) => n.fret), lo = Math.min(...fr);
+  return fr.length ? 1 + fr.filter((f) => f > lo).length : 0;
+}
+
+const byFret = (a, b) => a.fret - b.fret || b.str - a.str;
+
+// Hand positions for a string choice, each with what fingering it costs there. Cached on the choice.
 function positions(c, from) {
   if (!c.fretted) return [{ pos: from, cost: 0 }];
+  if (c.places) return c.places;
+  const list = c.notes.filter((n) => n.fret).map((n) => ({ str: n.string, fret: n.fret, finger: n.finger })).sort(byFret);
+  const opens = c.notes.filter((n) => !n.fret).map((n) => n.string);
   const out = [];
   for (let p = Math.max(1, c.hi - 4); p <= Math.max(1, c.lo); p++) {
     let cost = c.hi - p > 3 ? 1.6 : 0;
-    for (const n of c.notes) if (n.fret && n.finger > 0) cost += 2.2 * Math.abs(n.fret - p + 1 - n.finger);
-    out.push({ pos: p, cost });
+    for (const n of list) if (n.finger > 0) cost += 2.2 * Math.abs(n.fret - p + 1 - n.finger);
+    const best = hands(list, [], p, opens, null, 1)[0];
+    out.push({ pos: p, cost: cost + 0.5 * (best ? best.cost : 12), barre: best && best.fins.filter((f) => f === 1).length > 1 });
   }
-  return out.length ? out : [{ pos: c.lo, cost: 4 }];
+  const best = out.reduce((a, b) => (b.cost < a.cost ? b : a), out[0]);
+  if (best?.barre) return (c.places = out.filter((p) => p.pos === c.lo)); // a barre puts the hand at its fret
+  return (c.places = out.length ? out : [{ pos: c.lo, cost: 4 }]);
 }
 
-function fingers(slices) {
-  let held = [];
-  for (const { s, t } of slices) {
-    held = held.filter((h) => h.end > t + 2 && !s.notes.some((n) => n.str === h.str));
-    const list = [...new Map(s.notes.filter((n) => n.fret > 0).map((n) => [n.str, n])).values()].sort((a, b) => a.fret - b.fret || b.str - a.str);
-    const used = new Map(held.filter((h) => h.fret).map((h) => [h.finger, h.fret]));
-    for (const n of list) if (n.finger > 0) used.set(n.finger, n.fret);
-    const low = list[0]?.fret, barre = list.length > 3 && list.filter((n) => n.fret === low).length > 1;
-    for (const n of list) {
-      if (n.finger > 0) { n.fin = n.finger; continue; }
-      if (barre && n.fret === low) { n.fin = 1; used.set(1, low); continue; }
-      let f = Math.min(4, Math.max(1, n.fret - s.pos + 1));
-      const want = f;
-      while (f <= 4 && used.has(f)) f++;
-      if (f > 4) { f = want; while (f > 1 && used.has(f) && used.get(f) !== n.fret) f--; }
-      n.fin = f;
-      used.set(f, n.fret);
+// Finger choices for the fretted notes of one slice, cheapest first: [{cost, fins}], fins in the order of list.
+// list: [{str, fret, finger?}] sorted by byFret; held: [{str, fret, fin}] fingers still down; opens: strings ringing open.
+// Fingers rise with the frets, and on one fret from the bass side (E: 1-2-3, D: 1-3-2). A finger holds one fret: the
+// index can lie across strings at the lowest fret (a barre) if no open string rings under it; another finger covers
+// two neighbouring strings only when nothing else works. Each finger wants to sit at fret - pos + 1.
+function hands(list, held, pos, opens, last, k = 4) {
+  if (!list.length) return [{ cost: 0, fins: [] }];
+  const all = [...list, ...held], lo = Math.min(...all.map((n) => n.fret)), fin = [], out = [];
+  const cross = (a, fa, b, fb) => (fa === fb ? 0 : (a.fret - b.fret) * (fa - fb) < 0 ? 8 : a.fret === b.fret && (a.str - b.str) * (fa - fb) > 0 ? 1.5 : 0);
+  const finish = (cost) => {
+    const by = new Map();
+    list.forEach((n, i) => by.set(fin[i], [...(by.get(fin[i]) || []), n]));
+    for (const h of held) if (by.has(h.fin)) by.get(h.fin).push(h);
+    for (const [f, ns] of by) {
+      if (ns.length < 2) continue;
+      const strs = ns.map((n) => n.str), a = Math.min(...strs), b = Math.max(...strs);
+      if (f === 1) {
+        if (ns[0].fret !== lo || opens.some((o) => o > a && o < b)) return Infinity;
+        cost += 2.5 + 0.2 * (ns.length - 2);
+      } else if (ns.length === 2 && b - a === 1) cost += 8;
+      else return Infinity;
     }
-    for (const n of s.notes) if (n.fret > 0 && !n.fin) n.fin = list.find((x) => x.str === n.str)?.fin || 0;
-    s.hold = held.map((h) => ({ str: h.str, fret: h.fret, fin: h.finger }));
-    held.push(...s.notes.filter((n) => n.str).map((n) => ({ str: n.str, fret: n.fret, finger: n.fin || 0, end: t + n.dur })));
+    return cost;
+  };
+  const go = (i, min, cost, strict) => {
+    if (i === list.length) { const c = finish(cost); if (c < Infinity) out.push({ cost: c, fins: fin.slice() }); return; }
+    const n = list[i];
+    for (let f = strict ? min : 1; f <= 4; f++) {
+      if (n.finger > 0 && f !== n.finger) continue;
+      if (held.some((h) => h.fin === f && h.fret !== n.fret) || fin.some((g, j) => j < i && g === f && list[j].fret !== n.fret)) continue;
+      let c = cost + Math.abs(f - (n.fret - pos + 1));
+      const was = last?.get(n.str + ':' + n.fret);
+      if (was && was !== f) c += 0.6; // a finger that just played this note keeps it
+      for (const h of held) c += cross(h, h.fin, n, f);
+      if (!strict) for (let j = 0; j < i; j++) c += cross(list[j], fin[j], n, f);
+      fin[i] = f;
+      go(i + 1, f, c, strict);
+    }
+    fin.length = i;
+  };
+  go(0, 1, 0, true);
+  if (!out.length && list.length <= 6) go(0, 1, 0, false);
+  return out.sort((a, b) => a.cost - b.cost).slice(0, k);
+}
+
+// Left-hand fingers: a small beam over the slices, so a finger chosen for a held bass can leave room for what follows.
+function fingers(slices) {
+  let beam = [{ cost: 0, held: [], last: null, prev: null }];
+  for (const { s, t } of slices) {
+    const list = [...new Map(s.notes.filter((n) => n.fret > 0).map((n) => [n.str, n])).values()].sort(byFret);
+    const opens = s.notes.filter((n) => n.str && n.fret === 0).map((n) => n.str);
+    const next = [];
+    const fr = list.map((n) => n.fret), lo = Math.min(...fr), hi = Math.max(...fr);
+    for (const st of beam) {
+      // a held note out of the hand's reach is let go
+      const held = st.held.filter((h) => h.end > t + 2 && !s.notes.some((n) => n.str === h.str) && !(h.fret > 0 && fr.length && Math.max(hi, h.fret) - Math.min(lo, h.fret) > 4));
+      const down = held.filter((h) => h.fret > 0 && h.fin), ring = [...opens, ...held.filter((h) => h.fret === 0).map((h) => h.str)];
+      let cands = hands(list, down, s.pos, ring, st.last).map((a) => ({ ...a, lift: [] }));
+      if (down.length && !(cands[0]?.cost < 8)) { // the held notes are in the way: rather lift one, or all, than cross fingers
+        for (const lift of [...(down.length > 1 ? down.map((h) => [h]) : []), down]) cands.push(...hands(list, down.filter((h) => !lift.includes(h)), s.pos, ring, st.last).map((a) => ({ ...a, cost: a.cost + 2 * lift.length, lift })));
+      }
+      if (!cands.length) cands = [{ cost: 20, lift: down, fins: list.map((n) => (n.finger > 0 ? n.finger : Math.min(4, Math.max(1, n.fret - s.pos + 1)))) }];
+      for (const a of cands) next.push({ cost: st.cost + a.cost, prev: st, fins: a.fins, list, hold: a.lift.length ? held.filter((h) => !a.lift.includes(h)) : held });
+    }
+    next.sort((a, b) => a.cost - b.cost);
+    const keys = new Set(), keep = [];
+    for (const n of next) {
+      const fin = new Map(n.list.map((x, i) => [x.str, n.fins[i]]));
+      n.held = [...n.hold, ...s.notes.filter((x) => x.str).map((x) => ({ str: x.str, fret: x.fret, fin: x.fret > 0 ? fin.get(x.str) : 0, end: t + x.dur }))];
+      const k = n.held.map((h) => h.str + ':' + h.fret + ':' + h.fin).sort().join();
+      if (keys.has(k)) continue;
+      keys.add(k);
+      n.last = new Map(n.held.filter((h) => h.fret > 0).map((h) => [h.str + ':' + h.fret, h.fin]));
+      keep.push(n);
+      if (keep.length >= 8) break;
+    }
+    beam = keep;
+  }
+  let st = beam[0];
+  for (let i = slices.length - 1; i >= 0 && st?.prev; i--, st = st.prev) {
+    const { s } = slices[i], fin = new Map(st.list.map((x, k) => [x.str, st.fins[k]]));
+    for (const n of s.notes) n.fin = n.fret > 0 ? fin.get(n.str) || 0 : undefined;
+    s.hold = st.hold.map((h) => ({ str: h.str, fret: h.fret, fin: h.fin }));
   }
 }
 
@@ -343,20 +463,22 @@ export function sections(measures, size = 0) {
     if (cur.some((x) => !x.pickup) && /^\|:/.test(m.bar)) push(); // a pickup stays with the repeat it leads into
     cur.push(m);
     const real = cur.filter((x) => !x.pickup).length;
-    const hard = /(:\||\|\||\|\]|:\|:)$/.test(m.bar);
+    const hard = END.test(m.bar);
     if (real >= want || (hard && i < measures.length - 1)) push();
   });
   push();
-  for (let i = out.length - 1; i > 0; i--) {
-    const solo = out[i].length === 1 && want > 1 && out[i - 1].length <= want && !/(:\||\|\|)$/.test(out[i - 1].at(-1).bar);
+  for (let i = out.length - 1; i > 0; i--) { // a lone measure joins the section before, unless a repeat or double bar lies between
+    const real = out[i - 1].filter((m) => !m.pickup).length;
+    const solo = out[i].length === 1 && !out[i][0].pickup && want > 1 && real <= want && !END.test(out[i - 1].at(-1).bar) && !/^\|:/.test(out[i][0].bar);
     if (solo) { out[i - 1].push(...out[i]); out.splice(i, 1); }
   }
   return out.map((ms, i) => describe(ms, i));
 }
+const END = /(:\|:?|\|\||\|\])$/;
 
 export const spanName = (ms) => {
   const a = ms[0].no, b = ms.at(-1).no;
-  return a === b ? `Measure ${a}` : a === 0 ? `Pickup to ${b}` : `Measures ${a}–${b}`;
+  return a === b ? (ms[0].pickup || a === 0 ? 'Pickup' : `Measure ${a}`) : a === 0 ? `Pickup to ${b}` : `Measures ${a}–${b}`;
 };
 
 function describe(ms, i) {

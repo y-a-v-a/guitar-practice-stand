@@ -230,7 +230,7 @@ test('key and meter carry from line to line, and a line can change them', () => 
   assert.ok(ms.every((m) => !m.issues.length));
 });
 
-test('a key or meter change at the start of a line is shown', { todo: 'bug: showKey/showTime are false when the change is on the line rather than the measure (music.js:79 reads keyWas after line.key was applied), so the check view never draws it' }, () => {
+test('a key or meter change at the start of a line is shown', () => {
   const ms = resolve([{ key: 0, time: '4/4', measures: [{ v: ['C5:1'] }] }, { key: 2, time: '3/4', measures: [{ v: ['C5:2.'] }] }]);
   assert.deepEqual([ms[1].showKey, ms[1].showTime], [true, true]);
 });
@@ -297,12 +297,12 @@ test('a measure split by a repeat barline is not flagged, and takes its real len
   assert.equal(plain[1].issues.length, 1);
 });
 
-test('the first half of a measure split by a repeat start is not flagged either', { todo: 'bug: only the |: half is exempt; the half before it is flagged as short (music.js:118 checks the previous bar, not the next)' }, () => {
+test('the first half of a measure split by a repeat start is not flagged either', () => {
   const ms = resolve([{ key: 0, time: '4/4', measures: [{ v: ['C5:1'] }, { v: ['C5:2'] }, { v: ['C5:2'], bar: '|:' }, { v: ['C5:1'] }] }]);
   assert.deepEqual(ms.map((m) => m.issues.length), [0, 0, 0, 0]);
 });
 
-test('the two halves of a measure split by a repeat share one measure number', { todo: 'bug: each half gets its own number, so later numbers run ahead of the printed score (music.js:128/131)' }, () => {
+test('the two halves of a measure split by a repeat share one measure number', () => {
   const ms = resolve([{ key: 0, time: '3/4', measures: [{ v: ['C5:2.'] }, { v: ['C5:2'], bar: ':|' }, { v: ['C5:4'] }, { v: ['C5:2.'] }] }]);
   assert.deepEqual(ms.map((m) => m.no), [1, 2, 2, 3]);
 });
@@ -331,7 +331,7 @@ test('fuzz: odd shapes and garbage never make resolve, assignTab or sections thr
   }
 });
 
-test('corrupt stored measures do not crash the whole piece', { todo: 'bug: resolve throws on a null measure, a string v, or a non-array measures (music.js:75/80/84); one bad doc would break the home list' }, () => {
+test('corrupt stored measures do not crash the whole piece', () => {
   for (const lines of [[{ measures: [null] }], [{ measures: [{ v: 'C5:1' }] }], [{ measures: 'abc' }]]) {
     assert.doesNotThrow(() => resolve(lines), JSON.stringify(lines));
   }
@@ -362,10 +362,11 @@ test('sections: a pickup rides along with the first section and does not count',
   const ms = bars([{ v: ['G4:4'] }, ...Array(4).fill('')]);
   assert.deepEqual(names(ms, 2), ['Pickup to 2', 'Measures 3–4']);
   assert.deepEqual(names(ms, 1), ['Pickup to 1', 'Measure 2', 'Measure 3', 'Measure 4']);
-  assert.deepEqual(names(bars([{ v: ['G4:4'] }]), 2), ['Pickup to 0'.replace('to 0', 'to 0')].length ? sections(bars([{ v: ['G4:4'] }]), 2).map((s) => s.ms.length) && ['Measure 0'] : []);
+  assert.deepEqual(names(bars([{ v: ['G4:4'] }]), 2), ['Pickup']); // a piece that is only a pickup
+  assert.equal(spanName([{ no: 0, pickup: true }]), 'Pickup');
 });
 
-test('sections: with a pickup, a lone last measure is still joined to the one before', { todo: 'bug: the pickup counts toward out[i-1].length in the merge check (music.js:328), so "Pickup to 4" + "Measure 5" stays split' }, () => {
+test('sections: with a pickup, a lone last measure is still joined to the one before', () => {
   assert.deepEqual(names(bars([{ v: ['G4:4'] }, ...Array(5).fill('')]), 4), ['Pickup to 5']);
 });
 
@@ -379,7 +380,7 @@ test('sections: repeat signs and double bars end a section', () => {
   assert.deepEqual(names(bars(['', '||', '']), 2), ['Measures 1–2', 'Measure 3']);
 });
 
-test('sections never merge a lone measure back across a repeat or final barline', { todo: 'bug: the merge check only knows :| and || (music.js:328), so it merges across :|:, |] and a |: start' }, () => {
+test('sections never merge a lone measure back across a repeat or final barline', () => {
   assert.deepEqual(names(bars(['', ':|:', ':|']), 2), ['Measures 1–2', 'Measure 3']);
   assert.deepEqual(names(bars(['', '|]', '']), 2), ['Measures 1–2', 'Measure 3']);
   assert.deepEqual(names(bars(['', '', '|:']), 2), ['Measures 1–2', 'Measure 3']);
@@ -439,7 +440,47 @@ test('asText: one line per measure with tokens per voice and the tab in use', ()
   assert.equal(asText([]), '');
 });
 
-test('a pickup before a repeat start rides along with the first section', { todo: 'bug: the |: push at music.js:320 runs while cur holds only the pickup, giving a section named "Measure 0"' }, () => {
+test('a pickup before a repeat start rides along with the first section', () => {
   const ms = bars([{ v: ['G4:4'] }, '|:', '', '', ':|']);
   assert.deepEqual(names(ms, 2), ['Pickup to 2', 'Measures 3–4']);
+});
+
+/* ---------- fixed bugs ---------- */
+
+test('an accidental tied over the barline stays in its own voice', () => {
+  assert.deepEqual(midi(lines1([{ v: ['F#5:1_', 'r:1'] }, { v: ['F5:1', 'F5:1'] }])), [66, 66, 65]);
+  // and only the tied note: the same voice's next F is natural again
+  assert.deepEqual(midi(lines1([{ v: ['F#5:1_'] }, { v: ['F5:2 F5:2'] }])), [66, 66, 65]);
+});
+
+test('whole measures next to a repeat are still checked, and halves only pair when they add up', () => {
+  const start = resolve([{ key: 0, time: '4/4', measures: [{ v: ['C5:1'] }, { v: ['C5:2 C5:4'], bar: '|:' }, { v: ['C5:1'] }] }]);
+  assert.match(start[1].issues.join(), /adds up to 3 beats instead of 4/); // a misread after |: is not hidden
+  const long = resolve([{ key: 0, time: '4/4', measures: [{ v: ['C5:1'] }, { v: ['C5:1 C5:4'], bar: ':|' }, { v: ['C5:1'] }] }]);
+  assert.equal(long[1].issues.length, 1);
+  const odd = resolve([{ key: 0, time: '4/4', measures: [{ v: ['C5:1'] }, { v: ['C5:2'], bar: ':|' }, { v: ['C5:4'] }, { v: ['C5:1'] }] }]);
+  assert.deepEqual(odd.map((m) => m.issues.length), [0, 1, 1, 0]); // 2 + 1 beats is not a measure
+  assert.deepEqual(odd.map((m) => m.no), [1, 2, 3, 4]);
+  // a split pair across two lines, and numbering after it
+  const across = resolve([{ key: 0, time: '3/4', measures: [{ v: ['C5:2.'] }, { v: ['C5:2'], bar: '||' }] }, { measures: [{ v: ['C5:4'] }, { v: ['C5:2.'] }] }]);
+  assert.deepEqual(across.map((m) => [m.no, m.issues.length, m.len / Q]), [[1, 0, 3], [2, 0, 2], [2, 0, 1], [3, 0, 3]]);
+  assert.deepEqual(across.map((m) => m.id), ['0.0', '0.1', '1.0', '1.1']);
+});
+
+test('a time signature that cannot be counted is flagged and read as the one before', () => {
+  for (const t of ['0/4', '99/1', '4/0', '4/3', '4/7']) assert.equal(meter(t).ok, false, t);
+  assert.equal(meter('7/8').ok, true);
+  const ms = resolve([{ key: 0, time: '3/4', measures: [{ v: ['C5:2.'] }, { v: ['C5:2.'], time: '0/4' }] }, { time: '99/1', measures: [{ v: ['C5:2.'] }] }]);
+  assert.deepEqual(ms.map((m) => m.time), ['3/4', '3/4', '3/4']);
+  assert.deepEqual(ms.map((m) => m.issues.length), [0, 1, 1]);
+  assert.match(ms[1].issues[0], /can't count the time signature “0\/4”/);
+  assert.ok(ms.every((m) => m.len === 3 * Q));
+});
+
+test('corrupt shapes: a string v reads as one voice, odd lines and measures are skipped, ids stay put', () => {
+  const ms = resolve([{ measures: [null, { v: 'C5:1' }, 7, { v: ['C5:1'] }] }, null, { measures: 'abc' }, { measures: [{ v: ['D5:1'] }] }]);
+  assert.deepEqual(ms.map((m) => m.id), ['0.1', '0.3', '3.0']);
+  assert.ok(ms.every((m) => !m.issues.length));
+  assert.deepEqual(resolve(null), []);
+  assert.deepEqual(resolve('x'), []);
 });
