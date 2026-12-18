@@ -10,7 +10,7 @@ Started in a claude.ai chat on 2026-12-18 and moved here.
 - Always update this one. Saved pieces and progress belong to it and do not follow a new artifact.
 - `site/` is identical to live version `1797580119-c6e2`. Compare with the live files before the first publish in case it changed since.
 - Declared capabilities, all needed: `{"db":{},"assets":{},"user":{},"sample":{"images":true},"ui":{"claims":"all"}}`. Check they are still declared after publishing.
-- It was published as eight separate files; `site/musicxml.js` and `site/progress.js` make ten, so publish those too. If the Artifact tool here takes several files, publish `site/`. If it takes only one HTML file, run `npm run build` and publish `dist/index.html`.
+- It was published as eight separate files; `site/musicxml.js`, `site/progress.js`, `site/backup.js` and `site/accuracy.js` make twelve, so publish those too. If the Artifact tool here takes several files, publish `site/`. If it takes only one HTML file, run `npm run build` and publish `dist/index.html`.
 
 ## Commands
 
@@ -19,6 +19,7 @@ npm install && npx playwright install chromium
 npm run dev     # localhost:5173 without a host, /?mock with a fake Claude and storage
 npm test        # unit tests and browser tests
 npm run build   # dist/index.html, self-contained
+npm run accuracy  # reading reports in test/fixtures/readings, per line and per prompt version
 ```
 
 The dev server cannot read real photos: `sample` exists only inside the artifact viewer. `/?mock` returns canned lines from `test/host.js`.
@@ -27,13 +28,15 @@ The dev server cannot read real photos: `sample` exists only inside the artifact
 
 No framework, plain ES modules in `site/`:
 
-- `music.js`: token text to events, accidentals, meter checks, string and finger choice (beam search), practice sections, repeat order (`unroll`). Pure, no DOM.
-- `prompts.js`: everything Claude is asked. Tune the reading here.
+- `music.js`: token text to events, accidentals, meter checks, string and finger choice (beam search), practice sections, repeat order (`unroll`), open strings to tune to (`openStrings`). Pure, no DOM.
+- `prompts.js`: everything Claude is asked. Tune the reading here, and bump `PROMPT_VERSION` (a date) whenever the prompt changes.
 - `scan.js`: straightens the photo, finds staves, cuts and cleans one strip per line.
 - `score.js`: notation (VexFlow) with tab, fretboard, rosette. A measure VexFlow can't draw becomes a plain placeholder; the rest still renders.
-- `audio.js`: Karplus-Strong string and the loop scheduler. Ties and slurs are marked in pure passes (`joinTies`, `markSlurs`); `strikes` says what a slice sounds like. The Player re-reads ties in playing order (`tiePlan`), so a section starting on the second half of a tie strikes it and a tie into a 1st ending holds into the 2nd; `held(n, ms)` says the same for stepping note by note. Tempo counts beats of the piece's first meter (`m.tempoBeat`); after a meter change note values keep their speed and the click follows each measure's beats.
+- `audio.js`: Karplus-Strong string and the loop scheduler. Ties and slurs are marked in pure passes (`joinTies`, `markSlurs`); `strikes` says what a slice sounds like. The Player re-reads ties in playing order (`tiePlan`), so a section starting on the second half of a tie strikes it and a tie into a 1st ending holds into the 2nd; `held(n, ms)` says the same for stepping note by note. Tempo counts beats of the piece's first meter (`m.tempoBeat`); after a meter change note values keep their speed and the click follows each measure's beats. `tuneNote` plucks one open string every 3 s until `stopTune` (the Tune buttons; no microphone, so tuning is by ear, before the capo goes on).
 - `musicxml.js`: MusicXML export (`toMusicXML`) and import (`fromMusicXML`, `readScore` for `.mxl`). Pure, its own small XML reader. Pitch is written in a G clef with octave change -1, so `<pitch>` is a token's octave minus one; import also takes a plain treble clef with `<transpose><octave-change>-1`. Import adds an accidental wherever `music.js` would otherwise resolve a different pitch, and takes string numbers from a tab staff or part.
 - `progress.js`: keeps progress, joins and coach notes on the same music when measures are added, deleted or read again (`remap`, `align`, `snap`/`unsnap` for undo), and merges two devices' progress (`mergeProg`). Pure, no DOM.
+- `backup.js`: cleans everything that comes in from outside: Claude's reading of a line (`tidy`) and backup files (`tidyPiece`, `tidyProg`, `readBackup`; `makeBackup` writes one). Only known fields, types and sizes are kept; it never throws. Pure, no DOM.
+- `accuracy.js`: how well Claude read a line, from what it read (`r0`) and the corrected text (`compare`, `sum`, `report`). Notes are compared as sounding pitch and length after `resolve`; measures and then each voice's notes are lined up by edit distance, so one wrong length is one error. Pure, no DOM.
 - `app.js`: storage, routing, views.
 - `vexflow.js`: vendored, vexflow 4.2.5 `build/cjs/vexflow-bravura.js`. Don't edit.
 
@@ -54,6 +57,8 @@ Per viewer, in `data/users/<id>/`: `piece-<id>` (lines, measures, settings, coac
 - Two devices: a snapshot is copied into the object already in use (never a new object), and the open view is redrawn, waiting while something is typed, played or asked. Progs merge per measure by newest `at` (joins: union, newer `last` wins; `reset` drops anything older). Pieces are last writer wins, and are not touched while a line of them is being read. Comparisons ignore key order.
 - Deleting a piece leaves a tombstone for the session (`gone`): reading stops, a late reading or coach answer can't save it again. A piece deleted on another device sends its open view home with a message.
 - A strip that fails to upload (after one retry) lives only in memory: the check view names the lines, and it is uploaded again in the background while the page is open.
+- A line read by Claude keeps the reading as it came back in `r0`: `{key, time?, measures: [{v, key?, time?, bar?}], pv}`, `pv` being `PROMPT_VERSION`. Read again replaces it; imported, typed and example lines have none. Optional, and it roughly doubles a piece's token text.
+- Backup (home, “Back up everything”): one JSON file `{app: 'guitar-practice-stand', version: 1, made, pieces, progs}` with every piece but the example and their prog docs. Photo strips are not in it, only their `asset` ids, which work again in this same artifact only (a strip that doesn't load takes itself away). Restore cleans every piece and prog (`backup.js`) and asks before writing: “Add as copies” (a piece already here comes in under a new id, titled “(copy)”) or “Replace the ones already here” (same id overwritten, progress merged with `mergeProg`). A copy shares its photos, so deleting one piece keeps assets another still uses.
 
 ## Platform limits
 
@@ -63,11 +68,16 @@ Per viewer, in `data/users/<id>/`: `piece-<id>` (lines, measures, settings, coac
 
 ## Not verified yet
 
-1. **Reading accuracy on real photos.** Only a generated score image and canned readings were tested. This is the biggest risk. First job: collect a few real photos with known-correct token text in `test/fixtures/`, then measure before changing the prompt.
+1. **Reading accuracy on real photos.** Only a generated score image and canned readings were tested. This is the biggest risk. Measure before changing the prompt: see Measuring the reading.
 2. Saving, photo upload and the camera button inside the live artifact on a phone.
 3. Fingering on dense polyphonic pieces. Only simple textures, chord charts and random two-voice music were tried.
 4. MusicXML download inside the artifact frame (a sandboxed frame may drop it; Copy MusicXML then shows the text to copy by hand), and picking a `.musicxml` file on a phone (the file input drops `accept` on touch screens, since iOS greys out types it doesn't know). Import was tested only on hand-written files shaped like MuseScore exports.
+5. Backup download, the backup file picker and pasting a backup on a phone inside the artifact frame (Copy backup falls back to the text to copy by hand, like MusicXML); photos coming back after a restore were never tried with real assets.
 
 Capo: the score is read as written, tab frets count from the capo, fewer frets are left above it (`FRETS - capo`), and playback sounds `capo` semitones higher.
 
 Known gaps: no D.C./D.S./coda, the capo isn't exported, stepping note by note reads ties as written (a tie into a 2nd ending is struck there). The capo is read from the first page (`HEADER`) but this was never tried on a real photo. MusicXML import keeps one part, one staff, four voices and 200 measures; it drops dynamics, articulations, lyrics, chord symbols, third endings and tuplets other than 3, 5, 6 and 7, and takes slurs over more than seven notes as phrasing. Lengths without a token become tied notes.
+
+## Measuring the reading
+
+The owner's corrections are the ground truth we can get. In the artifact: read a photo, check every line against the photo and correct it, then in the check view open “Reading accuracy” and use “Copy reading report” (or download it). Save the JSON as `test/fixtures/readings/<piece>.json` and run `npm run accuracy`: a table per report and totals per prompt version, counts worked out again from `r0` and the corrected text. The numbers count corrections made, not verified truth: a misread note nobody fixed counts as right. `synthetic-minuet.json` is made up for the tool's test; it is marked `synthetic` and totalled apart.

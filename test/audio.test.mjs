@@ -356,3 +356,28 @@ test('a change of meter keeps the written notes at their speed and clicks on eac
   play({ ms: ms.slice(1), bpm: 60 }, 4);
   roughly(clock.plucks.slice(0, 3).map((s) => s.at - clock.plucks[0].at), [0, 0.5, 1], 1e-6, 'section note times');
 });
+
+/* ---------- tuning notes ---------- */
+
+test('tuneNote plucks one open string again every 3 s until stopped; another string stops the first', () => {
+  clock.reset();
+  assert.equal(A.tuneNote(40), true);
+  assert.equal(A.tuneMidi(), 40);
+  clock.advance(0.1);
+  assert.deepEqual(clock.plucks.map((s) => s.midi), [40]);
+  assert.ok(clock.plucks[0].stopAt > 3, 'it rings until the next pluck');
+  clock.advance(3);
+  assert.deepEqual(clock.plucks.map((s) => s.midi), [40, 40]);
+  assert.ok(clock.plucks[0].stopAt <= clock.now, 'the one before is stopped when it sounds again');
+  A.tuneNote(64);
+  assert.equal(A.tuneMidi(), 64);
+  assert.ok(clock.plucks[1].stopAt <= clock.now + 0.05, 'the other string is stopped at once');
+  clock.advance(6.05);
+  assert.deepEqual(clock.plucks.map((s) => s.midi), [40, 40, 64, 64, 64]);
+  A.stopTune();
+  assert.equal(A.tuneMidi(), null);
+  assert.ok(clock.plucks.at(-1).stopAt <= clock.now + 0.05);
+  clock.advance(10);
+  assert.equal(clock.plucks.length, 5, 'nothing after stop');
+  A.stopTune(); // twice is fine
+});
