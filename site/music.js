@@ -17,6 +17,8 @@ export const TUNINGS = {
 };
 
 export const pitchName = (m) => ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'B♭', 'B'][m % 12];
+// What to tune to, string 6 first: the open strings' sounding pitch without a capo (it goes on after tuning).
+export const openStrings = (tuning) => (TUNINGS[tuning] || TUNINGS.std).midi.map((midi, i) => ({ str: i + 1, midi, name: pitchName(midi) })).reverse();
 
 /* ---------- tokens ---------- */
 

@@ -4,7 +4,9 @@ import * as A from './audio.js';
 import * as P from './scan.js';
 import * as X from './musicxml.js';
 import * as G from './progress.js';
-import { PROMPT, HEADER, coachPrompt } from './prompts.js';
+import * as B from './backup.js';
+import * as R from './accuracy.js';
+import { PROMPT, HEADER, PROMPT_VERSION, coachPrompt } from './prompts.js';
 const { mergeProg, canon } = G;
 
 /* ---------- small helpers ---------- */
@@ -98,7 +100,7 @@ function flushAll() {
   for (const k of [...pend.keys()]) flush(k);
 }
 addEventListener('pagehide', flushAll);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushAll(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushAll(); untune(); } });
 function unjournal(key, rev) {
   if (!journal?.docs?.[key] || (journal.docs[key].rev || 0) > rev) return;
   delete journal.docs[key];
@@ -268,7 +270,7 @@ $('back').onclick = () => (ui.view === 'practice' || ui.view === 'check' ? go('p
 
 let cleanup = () => {};
 function render() {
-  cleanup(); cleanup = () => {};
+  cleanup(); cleanup = () => {}; untune();
   if (ui.view !== 'home' && ui.view !== 'scan' && !pieces.has(ui.id)) { ui.view = 'home'; ui.id = null; history.replaceState(null, '', '#library'); } // deleted meanwhile
   const home = ui.view === 'home', p = pieces.get(ui.id);
   $('home').hidden = !home; $('main').hidden = home; $('back').hidden = home;
@@ -458,16 +460,98 @@ $('xmlin').onchange = async (e) => {
   ui.imported = { id, warnings: r.warnings };
   go('piece', id);
 };
+const fileName = (s, ext) => (s || 'Untitled piece').replace(/[\\/:*?"<>|]+/g, '').trim().slice(0, 60) + ext;
 function xmlOut(piece) {
-  const out = h('div', { class: 'small', role: 'status', style: 'margin-top:8px' }), name = (piece.title || 'Untitled piece').replace(/[\\/:*?"<>|]+/g, '').trim().slice(0, 60) + '.musicxml';
-  const show = (text) => { const t = h('textarea', { id: 'xmlout', rows: 6, readonly: true, spellcheck: 'false', 'aria-label': 'MusicXML' }); t.value = text; out.replaceChildren(h('p', {}, `Copying isn’t allowed here. Select the text below, copy it and save it as ${name}.`), t); t.select(); };
-  return h('div', { style: 'margin-top:26px' }, h('div', { class: 'row' },
-    btn('Download MusicXML', () => {
-      const url = URL.createObjectURL(new Blob([X.toMusicXML(piece)], { type: 'application/vnd.recordare.musicxml+xml' })), a = h('a', { href: url, download: name, hidden: true });
+  const [dl, copy, out] = offer('MusicXML', fileName(piece.title, '.musicxml'), 'application/vnd.recordare.musicxml+xml', () => X.toMusicXML(piece), 'xmlout');
+  return h('div', { style: 'margin-top:26px' }, h('div', { class: 'row' }, dl, copy), out);
+}
+// Download and Copy buttons for a text file, and the box that says what happened. Downloads may be blocked in the artifact's
+// frame and copying may be refused, so the last resort is the text itself, selected in a box (id) to copy by hand.
+function offer(what, name, type, make, id) {
+  const out = h('div', { class: 'small', role: 'status', style: 'margin-top:8px' });
+  const show = (text) => { const t = h('textarea', { id, rows: 6, readonly: true, spellcheck: 'false', 'aria-label': what }); t.value = text; out.replaceChildren(h('p', {}, `Copying isn’t allowed here. Select the text below, copy it and save it as ${name}.`), t); t.select(); };
+  return [
+    btn(`Download ${what}`, () => {
+      const url = URL.createObjectURL(new Blob([make()], { type })), a = h('a', { href: url, download: name, hidden: true });
       document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
-      out.replaceChildren(h('p', { class: 'mut' }, 'If no file was saved, use Copy MusicXML.'));
+      out.replaceChildren(h('p', { class: 'mut' }, `If no file was saved, use Copy ${what}.`));
     }),
-    btn('Copy MusicXML', async () => { const text = X.toMusicXML(piece); try { await navigator.clipboard.writeText(text); out.replaceChildren(h('p', { class: 'mut' }, `Copied. Paste it into a file named ${name}.`)); } catch { show(text); } })), out);
+    btn(`Copy ${what}`, async () => { const text = make(); try { await navigator.clipboard.writeText(text); out.replaceChildren(h('p', { class: 'mut' }, `Copied. Paste it into a file named ${name}.`)); } catch { show(text); } }),
+    out,
+  ];
+}
+
+/* ---------- backup and restore ---------- */
+
+// Everything lives in this artifact's storage (or this browser's), so it can be taken out as one file and put back.
+// Photo strips are not in the file: their asset ids are, and they show again only in this same artifact.
+const keepBox = h('div', { id: 'keepbox' });
+$('keep').append(h('div', { class: 'row', style: 'gap:6px 20px' }, btn('Back up everything', backUp, 'txt small'), btn('Restore from a backup', restoreForm, 'txt small')), keepBox);
+if (matchMedia('(pointer:coarse)').matches) $('bakin').removeAttribute('accept');
+const keepSay = (...kids) => keepBox.replaceChildren(h('div', { class: 'note', style: 'margin-top:10px' }, ...kids));
+const pl = (n, one, more = one + 's') => `${n} ${n === 1 ? one : more}`;
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+function backUp() {
+  if (loading) return keepSay(h('p', {}, 'Your pieces are still loading. Try again in a moment.'));
+  const file = () => B.makeBackup(pieces.values(), progs.values()), n = file().pieces.length;
+  if (!n) return keepSay(h('p', {}, 'There is nothing to back up yet. The example is always here.'));
+  const [dl, copy, out] = offer('backup', `guitar-stand-backup-${day()}.json`, 'application/json', () => JSON.stringify(file()), 'bakout');
+  keepSay(h('p', {}, `${pl(n, 'piece')} with ${n === 1 ? 'its' : 'their'} progress and coach notes, in one file. The photos are not in it: they come back only when the backup is restored in this same page.`),
+    h('div', { class: 'row', style: 'margin-top:10px' }, dl, copy), out);
+}
+function restoreForm() {
+  const paste = h('textarea', { id: 'bakpaste', rows: 3, spellcheck: 'false', placeholder: 'Or paste the text of a backup here', 'aria-label': 'Backup text' });
+  keepSay(h('p', {}, 'Choose a backup file made with “Back up everything”. Nothing is changed until you choose how to restore it.'),
+    h('div', { class: 'row', style: 'margin-top:10px' }, btn('Choose backup file', () => $('bakin').click()), btn('Cancel', () => keepBox.replaceChildren(), 'plain')),
+    h('div', { style: 'margin-top:10px' }, paste), h('div', { class: 'row', style: 'margin-top:8px' }, btn('Read pasted text', () => restoreAsk(paste.value))),
+    h('p', { class: 'flag', id: 'bakmsg', role: 'alert', style: 'margin-top:8px', hidden: true }));
+}
+$('bakin').onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  if (f.size > 3e7) return restoreAsk('');
+  let text = '';
+  try { text = await f.text(); } catch (err) { console.warn('backup', err); }
+  restoreAsk(text);
+};
+function restoreAsk(text) {
+  const b = text.trim() ? B.readBackup(text) : { error: 'That is not a backup from this app.' };
+  if (!keepBox.querySelector('#bakpaste')) restoreForm();
+  const msg = $('bakmsg'), fail = (t) => { msg.hidden = false; msg.textContent = t; };
+  if (b.error) return fail(b.error);
+  if (!b.pieces.length) return fail(b.skipped ? 'None of the pieces in that backup could be used.' : 'That backup has no pieces in it.');
+  if (loading) return fail('Your pieces are still loading. Try again in a moment.');
+  const n = b.pieces.length, here = b.pieces.filter((p) => pieces.has(p.id)).length;
+  keepSay(h('p', { role: 'status' }, `${pl(n, 'piece')}: ${n - here} new, ${here} already here.${b.skipped ? ` ${pl(b.skipped, 'other piece')} could not be used.` : ''}`),
+    h('p', { class: 'small mut', style: 'margin-top:4px' }, 'Photos come back only if the backup was made in this same page.'),
+    h('div', { class: 'row', style: 'margin-top:10px' },
+      here ? [btn('Add as copies', () => restore(b, true)), btn('Replace the ones already here', () => restore(b, false))] : btn(n === 1 ? 'Add it' : `Add all ${n}`, () => restore(b, true)),
+      btn('Cancel', () => keepBox.replaceChildren(), 'plain')),
+    here ? h('p', { class: 'small mut', style: 'margin-top:6px' }, 'Copies leave the pieces here as they are. Replacing takes the backup’s notes and settings, and keeps the progress of both.') : '');
+}
+// copies: a piece already here comes in beside it under a new id; else it is overwritten and the progress merged (progress.js)
+function restore(b, copies) {
+  let added = 0, replaced = 0;
+  for (const src of b.pieces) {
+    const cur = pieces.get(src.id), prog = b.progs.get(src.id);
+    if (cur && !copies && !reading.get(src.id)?.busy.size) {
+      put(cur, { ...src, rev: cur.rev }); save(cur);
+      ui.undo = ui.undo.filter((u) => u.id !== src.id); moved.forEach((_, k) => k.startsWith(src.id + '.') && moved.delete(k));
+      const g = progs.get(src.id);
+      if (prog && g) save(put(g, mergeProg(g, prog))); else if (prog) save(prog);
+      replaced++;
+      continue;
+    }
+    const id = cur || gone.has(src.id) ? newId() : src.id; // an id deleted in this session stays deleted
+    fresh.add(id);
+    save({ ...src, id, ...(id !== src.id && cur && { title: (src.title || 'Untitled piece').slice(0, 70) + ' (copy)' }) });
+    if (prog) save({ ...prog, id });
+    added++;
+  }
+  keepSay(h('p', { role: 'status' }, [added && `${pl(added, 'piece')} added`, replaced && `${pl(replaced, 'piece')} replaced`].filter(Boolean).join(', ') + '.'));
+  if (ui.view === 'home') vHome();
 }
 
 /* ---------- reading with Claude ---------- */
@@ -521,7 +605,7 @@ async function readLine(piece, li, signal, hint) {
   const before = piece.lines.slice(0, li).findLast?.((l) => l.measures), time = before ? M.resolve([...piece.lines.slice(0, li)], piece.tuning).at(-1)?.time : null;
   const r = await cap.sample.json(PROMPT({ parts: parts.length, time, hint }) + (withTop ? HEADER(images.length) : ''), { images, modelTier: 'complex', signal, cache: false });
   if (gone.has(piece.id)) throw { code: 'cancelled' };
-  const line = tidy(r);
+  const line = B.tidy(r);
   if (!line.measures.length) throw { code: 'empty_completion' };
   const was = piece.lines[li].measures;
   if (was) {
@@ -534,7 +618,7 @@ async function readLine(piece, li, signal, hint) {
       else if (mine) moved.set(piece.id + '.' + li, [was.length, line.measures.length]);
     }
   }
-  Object.assign(piece.lines[li], line, { state: 'done' });
+  Object.assign(piece.lines[li], line, { state: 'done', r0: B.firstReading(line, PROMPT_VERSION) }); // r0: as read, to count corrections
   if (!line.time) delete piece.lines[li].time;
   const run = reading.get(piece.id);
   if (run?.err) { delete run.err[li]; if (!Object.keys(run.err).length) run.err = null; }
@@ -570,22 +654,6 @@ function fill(time) {
   return out.join(' ') || 'r:1';
 }
 
-function tidy(r) {
-  const key = (k) => (Number.isInteger(k) && Math.abs(k) <= 7 ? k : undefined), time = (t) => { const m = /^(\d{1,2})\/(1|2|4|8|16)$/.exec(t); return m && +m[1] >= 1 && +m[1] <= 32 ? t : undefined; };
-  const out = { key: key(r?.key) ?? 0, time: time(r?.time), measures: [] };
-  for (const m of Array.isArray(r?.measures) ? r.measures.slice(0, 20) : []) {
-    const q = { v: (Array.isArray(m?.v) ? m.v : []).filter((s) => typeof s === 'string' && s.trim()).slice(0, 4).map((s) => s.trim().slice(0, 900)) };
-    if (key(m?.key) !== undefined) q.key = m.key;
-    if (time(m?.time)) q.time = m.time;
-    if (/^(\|:|:\||\|\||\|\]|:\|:|\|:\|)$/.test(m?.bar)) q.bar = m.bar;
-    if (m?.end === 1 || m?.end === 2) q.end = m.end;
-    if (typeof m?.pos === 'string' && m.pos.trim()) q.pos = m.pos.trim().slice(0, 14);
-    if (m?.unsure === true) q.unsure = true;
-    out.measures.push(q);
-  }
-  return out;
-}
-
 /* ---------- check the reading ---------- */
 
 let lineChanged = () => {};
@@ -612,7 +680,8 @@ function vCheck(piece) {
       h('p', { role: 'status' }, busy ? `${done} of ${all} lines read. A line takes up to two minutes. Keep this page open; you can already practice the lines that are done.` : done < all ? `${done} of ${all} lines read.` : flags ? `All ${all} lines read. ${flags} ${flags === 1 ? 'measure needs' : 'measures need'} a look.` : `All ${all} lines read, and every measure adds up.`),
       run?.halt && h('p', { class: 'flag' }, run.halt), !cap.images && cap.asked && done < all && h('p', { class: 'flag' }, COPY.images_unavailable),
       lost.length > 0 && h('p', { class: 'flag', id: 'nophoto' }, `The photo of ${names(lost)} could not be stored, so it is only on this page. ${unread.length ? `Keep this page open until ${names(unread)} ${unread.length === 1 ? 'is' : 'are'} read, or photograph the page again.` : 'After a reload it can’t be compared.'} Still trying to store it.`),
-      h('div', { class: 'row', style: 'margin-top:10px' }, done > 0 && btn('Start practicing', () => go('piece', piece.id), 'go'), !busy && done < all && cap.images > 0 && btn('Continue reading', () => { const r = reading.get(piece.id); if (r) r.err = null; read(piece); }))));
+      h('div', { class: 'row', style: 'margin-top:10px' }, done > 0 && btn('Start practicing', () => go('piece', piece.id), 'go'), !busy && done < all && cap.images > 0 && btn('Continue reading', () => { const r = reading.get(piece.id); if (r) r.err = null; read(piece); })),
+      accuracy(piece)));
   };
   const sheet = (li) => {
     const box = cells[li].querySelector('.sheet');
@@ -751,6 +820,22 @@ function vCheck(piece) {
   if (ui.sel) pick(ui.sel);
 }
 
+// How many notes Claude read right, as far as the owner's corrections show: lines keep what was read in r0 (accuracy.js).
+function accuracy(piece) {
+  if (!piece.lines.some((l) => l.r0 && l.measures)) return '';
+  const rep = R.report(piece), t = rep.total, box = h('div', { hidden: !ui.acc });
+  const sentence = (c) => [`${c.right} of ${c.notes} ${c.notes === 1 ? 'note was' : 'notes were'} read right${c.pct == null ? '' : ` (${c.pct}%)`}`,
+    ...[[c.pitch, 'wrong pitch', 'wrong pitches'], [c.length, 'wrong length', 'wrong lengths'], [c.missing, 'note missed', 'notes missed'], [c.extra, 'extra note', 'extra notes'], [c.added, 'measure missed', 'measures missed'], [c.removed, 'extra measure', 'extra measures']]
+      .filter(([n]) => n).map(([n, one, more]) => `${n} ${n === 1 ? one : more}`)].join(', ');
+  const [dl, copy, out] = offer('reading report', fileName(`reading ${piece.title || 'untitled'} ${day()}`, '.json'), 'application/json', () => JSON.stringify(R.report(piece), null, 1), 'repout');
+  box.append(h('p', { class: 'small', style: 'margin-top:8px' }, 'This counts only what you corrected: a misread note you haven’t found yet still counts as right.'),
+    ...rep.lines.filter((l) => R.fixed(l.counts)).map((l) => h('p', { class: 'small' }, `Line ${l.line}: ${sentence(l.counts)}.`)),
+    !rep.lines.every((l) => R.fixed(l.counts)) && h('p', { class: 'small' }, R.fixed(t) ? 'The other lines are as Claude read them.' : 'Nothing is corrected yet.'),
+    h('p', { class: 'small mut', style: 'margin-top:6px' }, 'The report has what Claude read and what you made of it, line by line, to help tune the reading.'), h('div', { class: 'row', style: 'margin-top:6px' }, dl, copy), out);
+  const tog = btn('Reading accuracy', () => { ui.acc = !ui.acc; box.hidden = !ui.acc; tog.setAttribute('aria-expanded', String(ui.acc)); }, 'txt small', { 'aria-expanded': String(!!ui.acc) });
+  return h('div', { id: 'acc', style: 'margin-top:10px' }, R.fixed(t) && h('p', { class: 'small' }, `Your corrections so far: ${sentence(t)}.`), tog, box);
+}
+
 /* ---------- a piece ---------- */
 
 const open = (id, t) => { ui.pr = { id, kind: t.kind, i: t.i, step: t.step }; go('practice', id); };
@@ -780,9 +865,28 @@ function vPiece(piece) {
         sel('Capo', 's-capo', Array.from({ length: 10 }, (_, i) => [String(i), i ? `Fret ${i}` : 'None']), String(M.capoOf(piece)), (v) => { if (+v) piece.capo = +v; else delete piece.capo; }),
         sel('Section length', 's-size', [['0', 'Automatic'], ['1', '1 measure'], ['2', '2 measures'], ['4', '4 measures'], ['8', '8 measures']], String(piece.size), (v) => { piece.size = +v; }),
         sel('Learning order', 's-order', [['start', 'From the start'], ['hard', 'Hardest first']], piece.order, (v) => { piece.order = v; })),
+      h('div', { style: 'margin-top:18px' }, h('p', { style: 'font-size:14px;font-weight:600' }, 'Tuning notes'), tuner(piece)),
       xmlOut(piece),
       h('div', { class: 'row', style: 'margin-top:26px' }, confirmBtn('Reset progress', 'Reset all progress?', () => { const now = Date.now(); save(put(progOf(piece), { kind: 'prog', id: piece.id, m: {}, j: {}, reset: now, last: now })); render(); }), !piece.example && confirmBtn('Delete piece', 'Delete for good?', () => remove(piece)))));
   function sel(name, id, opts, val, set) { return h('label', {}, name, h('select', { id, onchange: (e) => { set(e.target.value); save(piece); const y = scrollY; render(); scrollTo(0, y); } }, opts.map(([v, t]) => h('option', { value: v, selected: v === val }, t)))); }
+}
+// Six buttons, string 6 to 1: each plays its open string again and again until tapped again (audio.js tuneNote). No microphone
+// in the artifact frame, so this is for tuning by ear. before(): called when a string starts, to stop other sound.
+function tuner(piece, before, brief) {
+  const capo = M.capoOf(piece), box = h('div', { class: 'tune' });
+  const row = h('div', { class: 'strs' }, M.openStrings(piece.tuning).map((s) => btn(`${s.str} · ${s.name}`, (e) => {
+    const b = e.currentTarget, on = b.getAttribute('aria-pressed') !== 'true';
+    untune();
+    A.wake(); // inside the tap: iOS only starts sound from a user gesture
+    if (on) { before?.(); if (A.tuneNote(s.midi)) b.setAttribute('aria-pressed', 'true'); }
+  }, 'tog', { 'aria-pressed': 'false', 'aria-label': `String ${s.str}, ${s.name}` })));
+  const say = [!brief && 'Tap a string to hear it every few seconds and tune to it by ear. Tap it again to stop.', capo && `These are the open strings without the capo: tune first, then put the capo on at fret ${capo}.`].filter(Boolean).join(' ');
+  box.append(row, say && h('p', { class: 'small mut', style: 'margin-top:6px' }, say));
+  return box;
+}
+function untune() {
+  A.stopTune();
+  for (const b of document.querySelectorAll('.tune button[aria-pressed=true]')) b.setAttribute('aria-pressed', 'false');
 }
 function confirmBtn(text, ask, fn) {
   let armed = 0;
@@ -795,7 +899,8 @@ async function remove(piece) {
     if (cap.col) (chain.get(k) || Promise.resolve()).then(() => cap.col.doc(k).delete()).catch(() => saved('The piece could not be deleted. Try again.'));
     else { const d = local.get('docs', {}); delete d[k]; local.set('docs', d); }
   }
-  if (cap.assets) for (const l of piece.lines) if (l.asset) cap.assets.delete(l.asset).catch(() => {});
+  const used = new Set([...pieces.values()].flatMap((p) => p.lines.map((l) => l.asset))); // a copy restored from a backup shares the photos
+  if (cap.assets) for (const l of piece.lines) if (l.asset && !used.has(l.asset)) cap.assets.delete(l.asset).catch(() => {});
   go('home');
 }
 
@@ -817,7 +922,7 @@ function vPractice(piece) {
   const top = Math.min(...ms.flatMap((m) => m.voices.map((v) => v.vi))), quiet = (vi) => (part === 'mel' ? vi !== top : part === 'bass' ? vi === top : false);
 
   const say = h('p', { class: 'say', 'aria-live': 'polite' }), steps = h('div', { class: 'steps' }), sheet = h('div', { class: 'sheet' }), act = h('div', { class: 'row' }), board = h('div', { id: 'board', hidden: !prefs.board });
-  const strip = h('div', {}), range = S.fretRange(ms);
+  const strip = h('div', {}), tune = h('div', {}), range = S.fretRange(ms);
   const playB = btn('', toggle, 'go play'), tempo = h('div', { id: 'tempo', 'aria-live': 'off' });
   const clickB = btn('Click', () => { prefs.click = !prefs.click; keep(); clickB.setAttribute('aria-pressed', prefs.click); }, 'tog', { 'aria-pressed': String(prefs.click) });
   const countB = btn('Count-in', () => { prefs.count = !prefs.count; keep(); countB.setAttribute('aria-pressed', prefs.count); if (player.playing) { toggle(); toggle(); } }, 'tog', { 'aria-pressed': String(prefs.count) });
@@ -831,8 +936,9 @@ function vPractice(piece) {
     isSec && steps, say,
     h('div', { class: 'row', style: 'margin-block:10px 6px' }, seg([['both', 'Both'], ['staff', 'Notation'], ['tab', 'Tab']], prefs.mode, (v) => { prefs.mode = v; keep(); draw(); }, 'Show'),
       photo.length > 0 && btn('Photo', (e) => { const on = !strip.childElementCount; e.target.setAttribute('aria-pressed', on); strip.replaceChildren(...(on ? photo.map((li) => h('div', { class: 'strip', style: 'margin-bottom:8px' }, h('img', { src: stripSrc(piece, li), alt: 'Photo of the score' }))) : [])); }, 'tog', { 'aria-pressed': 'false' }),
-      btn('Fretboard', (e) => { prefs.board = !prefs.board; keep(); board.hidden = !prefs.board; e.target.setAttribute('aria-pressed', prefs.board); show(); }, 'tog', { 'aria-pressed': String(prefs.board) })),
-    strip, sheet,
+      btn('Fretboard', (e) => { prefs.board = !prefs.board; keep(); board.hidden = !prefs.board; e.target.setAttribute('aria-pressed', prefs.board); show(); }, 'tog', { 'aria-pressed': String(prefs.board) }),
+      btn('Tune', (e) => { const on = !tune.childElementCount; e.target.setAttribute('aria-pressed', on); untune(); tune.replaceChildren(...(on ? [h('div', { style: 'margin-bottom:10px' }, tuner(piece, () => { if (player.playing) toggle(); }, true))] : [])); }, 'tog', { 'aria-pressed': 'false' })),
+    tune, strip, sheet,
     h('p', { style: 'margin-top:6px' }, btn('Something wrong? Correct a note', () => { ui.jump = ms[0].li; go('check', piece.id); }, 'txt small')),
     coach(piece, sec, ms, () => Math.round((piece.tempo * pct) / 100))), bar);
 
@@ -923,6 +1029,7 @@ function vPractice(piece) {
   function speed(d) { pct = Math.max(25, Math.min(130, pct + d)); player.setTempo((piece.tempo * pct) / 100); if (isSec && step === 4 && st < 5) mark(piece, sec, { p: Math.min(100, pct) }); paint(); }
   function toggle() {
     if (player.playing) { player.stop(); paint(); return; }
+    untune();
     const loop = step >= 2 && !run;
     const ok = player.start({
       ms: order, bpm: (piece.tempo * pct) / 100, shift: capo, loop, count: prefs.count, countEvery: prefs.count && loop, click: () => prefs.click, voices: (vi) => !quiet(vi),

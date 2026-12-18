@@ -1,6 +1,9 @@
 // What Claude is asked. Kept apart so the reading can be tuned without touching the app.
 import { asText } from './music.js';
 
+// Kept with every line Claude reads (line.r0.pv), so reading reports can be grouped by prompt. Bump it (the date) whenever PROMPT or HEADER changes.
+export const PROMPT_VERSION = '2026-12-18';
+
 export const PROMPT = ({ parts, time, hint }) => `You are transcribing ONE line (one system) of a printed or handwritten classical guitar score from a photo.
 Image 1 is the whole line.${parts ? ` Images 2 and 3 are enlargements of its left and right parts; they overlap in the middle, so don't count a measure twice.` : ''}
 

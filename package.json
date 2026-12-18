@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "node tools/serve.mjs",
     "test": "node --test test/*.test.mjs",
-    "build": "node tools/build.mjs"
+    "build": "node tools/build.mjs",
+    "accuracy": "node tools/accuracy.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.25.0",

@@ -70,6 +70,25 @@ export function pluck(midi, at, secs = 1.5, level = 0.5, fall = 0.09) {
   return s;
 }
 
+// Tuning by ear: one open string, plucked again every `every` seconds until stopped. Only one sounds at a time.
+let tone = null;
+export function tuneNote(midi, every = 3) {
+  stopTune();
+  if (!wake()) return false;
+  const t = (tone = { midi, src: null, timer: 0 });
+  const again = () => { const was = t.src; t.src = pluck(midi, null, every + 0.6, 0.6, 0.4); try { was?.stop(ctx.currentTime + 0.03); } catch {} };
+  t.timer = setInterval(again, every * 1000);
+  again();
+  return true;
+}
+export function stopTune() {
+  if (!tone) return;
+  clearInterval(tone.timer);
+  try { tone.src?.stop(ctx.currentTime + 0.05); } catch {}
+  tone = null;
+}
+export const tuneMidi = () => tone?.midi ?? null; // the string sounding now, or null
+
 function click(at, accent) {
   const o = ctx.createOscillator(), g = ctx.createGain();
   o.frequency.value = accent ? 1760 : 1175;

@@ -69,7 +69,7 @@ body[data-v=home] claude-header,body[data-v=piece] claude-header,body:not([data-
     <p class="flag" id="xmlmsg" role="alert" style="margin-top:12px" hidden></p>
   </div>
 </div></section>
-<section class="wrap" style="padding-block:26px 60px"><h2>Your pieces</h2><p class="mut small" id="saved" style="margin-top:4px"></p><div id="list"></div></section>
+<section class="wrap" style="padding-block:26px 60px"><h2>Your pieces</h2><p class="mut small" id="saved" style="margin-top:4px"></p><div id="list"></div><div id="keep" style="margin-top:22px"></div></section>
 </main>
 
 <style>
@@ -113,6 +113,7 @@ body[data-v=home] claude-header,body[data-v=piece] claude-header,body:not([data-
 .task b{display:block}.task:last-child{border-bottom:0}.task svg{flex:none}
 @media(min-width:860px){.field .wrap{grid-template-columns:420px 1fr;align-items:center}}
 .set{display:grid;align-items:end;gap:14px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.tune .strs{display:grid;grid-template-columns:repeat(6,minmax(0,64px));gap:5px}.tune .tog{padding:6px 0;font-size:15px;white-space:nowrap}
 /* practice */
 .steps{display:flex;gap:4px;margin-block:10px 12px}
 .steps button{flex:1;padding:6px 2px;font-size:14px;border:0;border-radius:0;background:none;border-top:5px solid var(--line);min-height:44px}
@@ -138,6 +139,7 @@ body[data-v=home] claude-header,body[data-v=piece] claude-header,body:not([data-
 <main id="main" hidden></main>
 <input type="file" id="cam" accept="image/*" capture="environment" hidden>
 <input type="file" id="pick" accept="image/*" multiple hidden>
+<input type="file" id="bakin" accept=".json,application/json" hidden>
 <input type="file" id="xmlin" accept=".musicxml,.xml,.mxl,application/vnd.recordare.musicxml+xml,application/vnd.recordare.musicxml" hidden>
 <script src="vexflow.js"></script>
 <script type="module" src="app.js"></script>
