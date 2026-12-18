@@ -1,0 +1,59 @@
+{
+  "piece-fx1": {
+    "kind": "piece",
+    "id": "fx1",
+    "title": "Fixture waltz",
+    "composer": "Saved before any format change",
+    "tempo": 90,
+    "tuning": "std",
+    "size": 2,
+    "order": "start",
+    "created": 1765000000000,
+    "lines": [
+      {
+        "state": "done",
+        "page": 0,
+        "w": 2400,
+        "h": 300,
+        "key": 1,
+        "time": "3/4",
+        "measures": [
+          { "v": ["D5:4"] },
+          { "v": ["G5:4 B5:4 D6:4", "G3:2."] },
+          { "v": ["D6:2._", "B3:2."] },
+          { "v": ["D6:4 C6:4 B5:4", "D4:2."], "pos": "CII" },
+          { "v": ["A5:2.", "D4:2."], "bar": ":|" }
+        ]
+      },
+      {
+        "state": "done",
+        "page": 0,
+        "w": 2400,
+        "h": 300,
+        "key": 1,
+        "measures": [
+          { "v": ["B5:4 A5:4 G5:4", "G3:2."], "bar": "|:" },
+          { "v": ["F#5:4 E5:4 D5:4", "D4:2."], "unsure": true },
+          { "v": ["G5:2.", "G3+D4:2."], "bar": ":|" }
+        ]
+      }
+    ],
+    "notes": {
+      "0.0-0.2": [{ "q": "What is hard here?", "a": "Holding the tied D across the barline while the bass moves." }]
+    }
+  },
+  "prog-fx1": {
+    "kind": "prog",
+    "id": "fx1",
+    "m": {
+      "0.0": { "s": 5, "p": 100, "i": 2, "d": "2027-01-05", "at": 1765900000000 },
+      "0.1": { "s": 5, "p": 100, "i": 2, "d": "2027-01-05", "at": 1765900000000 },
+      "0.2": { "s": 5, "p": 100, "i": 2, "d": "2027-01-05", "at": 1765900000000 },
+      "0.3": { "s": 4, "p": 70, "at": 1765950000000 },
+      "0.4": { "s": 4, "p": 70, "at": 1765950000000 }
+    },
+    "j": {},
+    "jp": { "0.3": 80 },
+    "last": 1765950000000
+  }
+}
