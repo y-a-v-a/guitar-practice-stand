@@ -3,7 +3,9 @@ import * as S from './score.js';
 import * as A from './audio.js';
 import * as P from './scan.js';
 import * as X from './musicxml.js';
+import * as G from './progress.js';
 import { PROMPT, HEADER, coachPrompt } from './prompts.js';
+const { mergeProg, canon } = G;
 
 /* ---------- small helpers ---------- */
 
@@ -22,7 +24,7 @@ const h = (tag, at, ...kids) => {
 };
 const btn = (text, onclick, cls, at) => h('button', { type: 'button', class: cls, onclick, ...at }, text);
 const seg = (opts, val, pick, label) => h('div', { class: 'seg', role: 'group', 'aria-label': label }, opts.map(([v, t]) => h('button', { type: 'button', 'aria-pressed': String(v === val), onclick: (e) => { for (const b of e.currentTarget.parentNode.children) b.setAttribute('aria-pressed', String(b === e.currentTarget)); pick(v); } }, t)));
-const local = { get(k, d) { try { return JSON.parse(localStorage.getItem('stand.' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('stand.' + k, JSON.stringify(v)); } catch {} } };
+const local = { get(k, d) { try { return JSON.parse(localStorage.getItem('stand.' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('stand.' + k, JSON.stringify(v)); return true; } catch { return false; } } };
 const day = (plus = 0) => { const d = new Date(); d.setDate(d.getDate() + plus); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const dayName = (s) => { const [y, m, d] = s.split('-').map(Number), n = Math.round((new Date(y, m - 1, d) - new Date(new Date().setHours(0, 0, 0, 0))) / 864e5); return n <= 0 ? 'today' : n === 1 ? 'tomorrow' : n < 7 ? new Date(y, m - 1, d).toLocaleDateString('en-US', { weekday: 'long' }) : 'in ' + n + ' days'; };
 const cap1 = (s) => s[0].toUpperCase() + s.slice(1);
@@ -42,18 +44,32 @@ const EXAMPLE = {
 /* ---------- storage: private to each viewer, browser-only as a fallback ---------- */
 
 const pieces = new Map([['example', EXAMPLE]]), progs = new Map(), blobs = new Map();
-const cap = { sample: null, assets: null, images: 0, col: null, asked: false };
-const pend = new Map(), chain = new Map();
-let loading = true;
+const cap = { sample: null, assets: null, images: 0, col: null, asked: false, uid: null };
+// pend: written but not yet acknowledged. gone: pieces deleted here or on another device, never saved again.
+const pend = new Map(), chain = new Map(), gone = new Set(), fresh = new Set();
+let loading = true, journal = local.get('journal', null), bad = false;
+const keyOf = (doc) => (doc.kind === 'piece' ? 'piece-' : 'prog-') + doc.id;
+// a document changed elsewhere is copied into the object already in use, so no view keeps a stale copy and writes it back
+const put = (obj, next) => { for (const k of Object.keys(obj)) if (!(k in next)) delete obj[k]; return Object.assign(obj, next); };
 
 function save(doc) {
+  if (gone.has(doc.id)) return;
+  doc.rev = Math.max(Date.now(), (doc.rev || 0) + 1); // optional; a doc without it is older than any with it
   (doc.kind === 'piece' ? pieces : progs).set(doc.id, doc);
-  const key = (doc.kind === 'piece' ? 'piece-' : 'prog-') + doc.id;
-  if (!cap.col) { if (!loading) local.set('docs', { ...local.get('docs', {}), [key]: doc }); else pend.set(key, { doc }); return; }
+  const key = keyOf(doc);
+  if (!cap.col) {
+    if (loading) return void pend.set(key, { doc });
+    if (local.set('docs', { ...local.get('docs', {}), [key]: doc })) ok();
+    else saved('This browser’s storage is full or blocked, so changes are not being kept. Delete a piece to make room.', true);
+    return;
+  }
   clearTimeout(pend.get(key)?.timer);
   pend.set(key, { doc, timer: setTimeout(() => flush(key), 600) });
 }
 function flush(key) {
+  const p0 = pend.get(key);
+  if (!p0 || !cap.col) return;
+  clearTimeout(p0.timer);
   const run = async () => {
     const p = pend.get(key);
     if (!p) return;
@@ -61,16 +77,57 @@ function flush(key) {
     try {
       await cap.col.doc(key).set(body);
       if (pend.get(key) === p) pend.delete(key);
+      unjournal(key, body.rev);
+      ok();
     } catch (e) {
-      if (e?.code === 'unavailable' && !p.again) { p.again = true; setTimeout(() => flush(key), 1500 + Math.random() * 1500); return; }
+      if (e?.code === 'unavailable' && !p.again) { p.again = true; p.timer = setTimeout(() => flush(key), 1500 + Math.random() * 1500); return; }
       if (pend.get(key) === p) pend.delete(key);
-      saved(e?.code === 'quota_exceeded' ? 'Storage is full, so the last change was not saved. Delete a piece to make room.' : 'The last change could not be saved.');
+      saved(e?.code === 'quota_exceeded' ? 'Storage is full, so the last change was not saved. Delete a piece to make room.' : 'The last change could not be saved.', true);
     }
   };
-  chain.set(key, (chain.get(key) || Promise.resolve()).then(run));
+  const prev = chain.get(key), job = prev ? prev.then(run) : run(); // starts at once when nothing is in flight, so it can still go out while the page closes
+  chain.set(key, job);
+  job.then(() => { if (chain.get(key) === job) chain.delete(key); });
 }
-const saved = (t) => { $('saved').textContent = t; };
+// The page is hidden or closing: write everything now, and keep a copy in this browser in case the write doesn't finish.
+function flushAll() {
+  if (cap.uid && pend.size) {
+    journal = { uid: cap.uid, docs: { ...(journal?.uid === cap.uid ? journal.docs : {}), ...Object.fromEntries([...pend].map(([k, p]) => [k, p.doc])) } };
+    local.set('journal', journal);
+  }
+  for (const k of [...pend.keys()]) flush(k);
+}
+addEventListener('pagehide', flushAll);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushAll(); });
+function unjournal(key, rev) {
+  if (!journal?.docs?.[key] || (journal.docs[key].rev || 0) > rev) return;
+  delete journal.docs[key];
+  if (!Object.keys(journal.docs).length) journal = null;
+  local.set('journal', journal);
+}
+// after the first snapshot: a journaled piece wins if its rev is newer, a journaled prog is merged
+function replay() {
+  for (const [k, d] of Object.entries(journal?.uid === cap.uid ? journal.docs : {})) {
+    const map = d?.kind === 'piece' ? pieces : d?.kind === 'prog' ? progs : null, cur = map?.get(d.id);
+    if (!map || gone.has(d.id)) { unjournal(k, Infinity); continue; }
+    const next = !cur ? d : d.kind === 'prog' ? mergeProg(cur, d) : (d.rev || 0) > (cur.rev || 0) ? d : cur;
+    if (cur && canon(next) === canon(cur)) { unjournal(k, Infinity); continue; }
+    if (cur) put(cur, next); else map.set(d.id, next);
+    save(map.get(d.id));
+  }
+}
+const saved = (t, err) => { $('saved').textContent = t; bad = !!err; };
+const ok = () => { if (bad) saved(cap.col ? '' : 'Progress is kept in this browser only.'); };
 const progOf = (p) => { if (!progs.has(p.id)) progs.set(p.id, { kind: 'prog', id: p.id, m: {}, j: {} }); return progs.get(p.id); };
+// forget a piece here: stop reading it, never save it again
+function drop(id) {
+  gone.add(id);
+  const r = reading.get(id);
+  if (r) { r.halt = 'deleted'; r.ctl.abort(); reading.delete(id); }
+  if (ui.id === id) asking?.abort();
+  pieces.delete(id); progs.delete(id); fresh.delete(id);
+  for (const k of loose) if (k.startsWith(id + '.')) loose.delete(k);
+}
 
 async function connect() {
   const use = (n) => window.claude?.use ? window.claude.use(n).catch(() => null) : Promise.resolve(null);
@@ -80,49 +137,71 @@ async function connect() {
     const off = !cap.images;
     $('noread').hidden = !off;
     if (off) $('noread').textContent = 'Reading a photo needs Claude, which isn’t available in this view. Open the page in Claude while signed in. The example below works anywhere.';
-    if (ui.view === 'check') render();
+    if (ui.view === 'check') redraw();
   });
   use('assets').then((a) => { cap.assets = a; });
   const [db, user] = await Promise.all([use('db'), use('user')]);
   const uid = db && user ? await user.id().catch(() => null) : null;
   if (!uid) return offline();
+  cap.uid = uid;
   const col = db.collection('data/users/' + uid);
   let first = true;
   const slow = setTimeout(() => { if (first) saved('Still loading your saved pieces.'); }, 10000);
   col.onSnapshot((snap) => {
-    let changed = false;
-    const seen = new Set();
+    const changed = new Set(), seen = new Set();
     for (const d of snap.docs) {
       seen.add(d.id);
-      if (pend.has(d.id) && !(first && !cap.col)) continue;
-      const body = clone(d.data()), map = body.kind === 'piece' ? pieces : body.kind === 'prog' ? progs : null;
-      if (!map || JSON.stringify(map.get(body.id)) === JSON.stringify(body)) continue;
-      if (reading.has(body.id)) continue;
-      map.set(body.id, body);
-      changed = true;
+      const body = clone(d.data()), map = body?.kind === 'piece' ? pieces : body?.kind === 'prog' ? progs : null;
+      if (!map || gone.has(body.id)) continue;
+      const cur = map.get(body.id);
+      if (map === progs && cur) { // progress from two devices is merged measure by measure
+        const next = mergeProg(cur, body);
+        if (canon(next) !== canon(cur)) { put(cur, next); changed.add(body.id); }
+        if (canon(next) !== canon(body) && !pend.has(d.id)) save(cur); // this copy knows more: send it back
+        continue;
+      }
+      if (map === pieces) fresh.delete(body.id);
+      if (pend.has(d.id) || (map === pieces && reading.get(body.id)?.busy.size) || (cur && canon(cur) === canon(body))) continue;
+      if (cur) put(cur, body); else map.set(body.id, body);
+      changed.add(body.id);
     }
     if (!snap.metadata.fromCache) {
       clearTimeout(slow);
-      for (const id of pieces.keys()) if (id !== 'example' && !seen.has('piece-' + id) && !pend.has('piece-' + id) && !reading.has(id) && !fresh.has(id)) { pieces.delete(id); changed = true; }
+      for (const id of [...pieces.keys()]) if (id !== 'example' && !seen.has('piece-' + id) && !pend.has('piece-' + id) && !reading.get(id)?.busy.size && !fresh.has(id)) { drop(id); changed.add(id); }
     }
     if (first && (!snap.metadata.fromCache || snap.docs.length)) {
       first = false; loading = false; cap.col = col;
-      for (const [k, p] of [...pend]) save(p.doc, k);
+      replay();
+      for (const [, p] of [...pend]) save(p.doc);
       saved('');
-      changed = true;
       route();
-    } else if (changed && (ui.view === 'home' || ui.view === 'piece')) render();
+    } else if (changed.size) refresh(changed);
   }, () => { clearTimeout(slow); if (first) { first = false; offline(); } else saved('Saving has stopped. Reload the page to continue.'); });
 }
-const fresh = new Set();
 function offline() {
   if (!loading) return;
   loading = false;
-  for (const d of Object.values(local.get('docs', {}))) (d.kind === 'piece' ? pieces : progs).set(d.id, d);
+  for (const [k, d] of Object.entries(local.get('docs', {}))) if (!pend.has(k)) (d.kind === 'piece' ? pieces : progs).set(d.id, d);
   for (const [, p] of pend) save(p.doc);
   pend.clear();
   saved('Progress is kept in this browser only.');
   route();
+}
+// documents changed on another device: show them, without losing what is being typed, played or asked
+function refresh(ids) {
+  if (ui.view === 'scan') return;
+  if (ui.id && ids.has(ui.id) && !pieces.has(ui.id)) { go('home'); saved('That piece was deleted on another device.'); return; }
+  if (ui.view === 'home' || ids.has(ui.id)) redraw();
+}
+let later = 0, hush = false;
+function redraw() {
+  clearTimeout(later);
+  const f = document.activeElement;
+  if (player.playing || asking || (f?.matches('input,textarea,select') && $('main').contains(f))) { later = setTimeout(redraw, 700); return; }
+  const y = scrollY;
+  hush = true; // a selected note isn't plucked again
+  try { render(); } finally { hush = false; }
+  scrollTo(0, y);
 }
 
 /* ---------- derived: measures, tab, sections, progress ---------- */
@@ -175,7 +254,7 @@ const player = new A.Player();
 const go = (view, id) => { const to = view === 'home' ? 'library' : view === 'scan' ? 'scan' : `${view}-${id}`; if (location.hash === '#' + to) route(); else location.hash = to; };
 function route() {
   const m = /^#(piece|practice|check)-([a-z0-9]+)$/.exec(location.hash);
-  player.stop();
+  player.stop(); clearTimeout(later);
   if (m && pieces.has(m[2])) { ui.view = m[1]; ui.id = m[2]; }
   else if (location.hash === '#scan' && ui.scan) ui.view = 'scan';
   else { ui.view = 'home'; ui.id = null; }
@@ -190,6 +269,7 @@ $('back').onclick = () => (ui.view === 'practice' || ui.view === 'check' ? go('p
 let cleanup = () => {};
 function render() {
   cleanup(); cleanup = () => {};
+  if (ui.view !== 'home' && ui.view !== 'scan' && !pieces.has(ui.id)) { ui.view = 'home'; ui.id = null; history.replaceState(null, '', '#library'); } // deleted meanwhile
   const home = ui.view === 'home', p = pieces.get(ui.id);
   $('home').hidden = !home; $('main').hidden = home; $('back').hidden = home;
   $('where').textContent = home ? '' : ui.view === 'scan' ? 'New piece' : p.title || 'Untitled piece';
@@ -307,13 +387,24 @@ function vScan() {
     goBtn.disabled = true; sc.busy = true;
     const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 5), lines = [], total = n();
     const say = (t) => { const c = $('cutting'); if (c) c.textContent = t; };
-    for (const [pi, p] of sc.pages.entries()) for (const b of p.bands) {
-      say(`Cutting out line ${lines.length + 1} of ${total}…`);
-      const s = await P.cut(p.page, p.x0, p.x1, b.y0, b.y1, b.a), l = { state: 'wait', page: pi, w: s.w, h: s.h };
-      blobs.set(id + '.' + lines.length, s.blob);
-      if (cap.assets) try { l.asset = (await cap.assets.upload(s.blob)).id; } catch (e) { console.warn('upload', e?.code); }
-      lines.push(l);
+    try {
+      for (const [pi, p] of sc.pages.entries()) for (const b of p.bands) {
+        say(`Cutting out line ${lines.length + 1} of ${total}…`);
+        const s = await P.cut(p.page, p.x0, p.x1, b.y0, b.y1, b.a), l = { state: 'wait', page: pi, w: s.w, h: s.h };
+        blobs.set(id + '.' + lines.length, s.blob);
+        if (cap.assets) { const a = (await upload(s.blob)) || (await upload(s.blob)); if (a) l.asset = a; else loose.add(id + '.' + lines.length); }
+        lines.push(l);
+      }
+    } catch (e) { // a band too big for this phone's memory, or a photo that can't be encoded
+      console.warn('cut', e);
+      for (let i = 0; i <= lines.length; i++) { blobs.delete(id + '.' + i); loose.delete(id + '.' + i); }
+      if (cap.assets) for (const l of lines) if (l.asset) cap.assets.delete(l.asset).catch(() => {});
+      sc.busy = false;
+      sc.err = `Line ${lines.length + 1} could not be cut out of the photo. Make its box smaller or remove it, then read again.`;
+      if (ui.view === 'scan') render();
+      return;
     }
+    if (loose.size) kick();
     const piece = { kind: 'piece', id, title: '', composer: '', tempo: 72, tuning: 'std', size: 0, order: 'start', created: Date.now(), lines };
     tops.set(id, sc.pages[0].thumb);
     sc.pages.forEach((p) => { URL.revokeObjectURL(p.url); p.page.width = 1; });
@@ -324,6 +415,28 @@ function vScan() {
     go('check', id);
     read(piece);
   }
+}
+
+// Photo strips are uploaded so a line can be read and compared after a reload. One that didn't upload lives only in `blobs`,
+// so it is said on the check view and tried again in the background while the page is open.
+const loose = new Set(); // 'pieceId.lineIndex'
+const upload = async (blob) => { try { return (await cap.assets.upload(blob))?.id || null; } catch (e) { console.warn('upload', e?.code); return null; } };
+let retryT = 0, retries = 0;
+const kick = (ms = 15000) => { if (!retryT) retryT = setTimeout(retry, ms); };
+async function retry() {
+  retryT = 0;
+  for (const k of [...loose]) {
+    const [id, li] = k.split('.'), piece = pieces.get(id), blob = blobs.get(k);
+    if (!piece || !blob || !piece.lines[li] || gone.has(id)) { loose.delete(k); continue; }
+    const a = await upload(blob);
+    if (!a || !loose.has(k)) continue;
+    loose.delete(k);
+    piece.lines[li].asset = a;
+    save(piece);
+    lineChanged(piece, -1);
+  }
+  if (loose.size) kick(Math.min(120000, 15000 * 2 ** Math.min(3, ++retries)));
+  else retries = 0;
 }
 
 /* ---------- MusicXML ---------- */
@@ -375,18 +488,19 @@ async function read(piece, only, hint) {
   reading.set(piece.id, run);
   const todo = only != null ? [only] : piece.lines.map((l, i) => (l.state !== 'done' && !run.busy.has(i) ? i : -1)).filter((i) => i >= 0);
   const work = async () => {
-    while (todo.length && !run.halt) {
+    while (todo.length && !run.halt && !gone.has(piece.id)) {
       const li = todo.shift();
       run.busy.add(li); lineChanged(piece, li);
       try { await readLine(piece, li, run.ctl.signal, hint); }
       catch (e) {
-        if (e?.code !== 'cancelled') {
+        if (e?.code !== 'cancelled' && !gone.has(piece.id)) {
           if (piece.lines[li].state !== 'done') piece.lines[li].state = 'fail';
           run.err ||= {}; run.err[li] = why(e);
           if (!['invalid_json', 'empty_completion', 'refused', 'image_rejected', 'upstream_error'].includes(e?.code)) run.halt = why(e);
         }
       }
       run.busy.delete(li);
+      if (gone.has(piece.id)) return; // deleted while this line was read
       save(piece);
       lineChanged(piece, li);
     }
@@ -406,9 +520,20 @@ async function readLine(piece, li, signal, hint) {
   if (withTop) images.push(tops.get(piece.id));
   const before = piece.lines.slice(0, li).findLast?.((l) => l.measures), time = before ? M.resolve([...piece.lines.slice(0, li)], piece.tuning).at(-1)?.time : null;
   const r = await cap.sample.json(PROMPT({ parts: parts.length, time, hint }) + (withTop ? HEADER(images.length) : ''), { images, modelTier: 'complex', signal, cache: false });
+  if (gone.has(piece.id)) throw { code: 'cancelled' };
   const line = tidy(r);
   if (!line.measures.length) throw { code: 'empty_completion' };
-  if (piece.lines[li].measures) ui.undo.push({ id: piece.id, li, was: clone(piece.lines[li]) });
+  const was = piece.lines[li].measures;
+  if (was) {
+    const prog = progOf(piece);
+    remember({ id: piece.id, li, lines: [[li, clone(piece.lines[li])]], marks: G.snap(prog, piece.notes, li) });
+    moved.delete(piece.id + '.' + li);
+    if (was.length !== line.measures.length) { // ids are positions: line up what can be lined up, else say so
+      const fn = G.align(was, line.measures), mine = Object.keys(G.snap(prog, piece.notes, li).m).length;
+      if (fn) shiftMarks(piece, li, fn);
+      else if (mine) moved.set(piece.id + '.' + li, [was.length, line.measures.length]);
+    }
+  }
   Object.assign(piece.lines[li], line, { state: 'done' });
   if (!line.time) delete piece.lines[li].time;
   const run = reading.get(piece.id);
@@ -419,11 +544,34 @@ async function readLine(piece, li, signal, hint) {
     piece.composer ||= s(r.composer, 80);
     if (r.tempo >= 20 && r.tempo <= 240) piece.tempo = Math.round(r.tempo);
     if (M.TUNINGS[r.tuning]) piece.tuning = r.tuning;
+    if (Number.isInteger(r.capo) && r.capo >= 1 && r.capo <= 9) piece.capo = r.capo;
   }
 }
 
+// undo entries: { id, li, lines: [[index, line before]], marks?: progress of line li before (progress.js snap) }
+const remember = (u) => { ui.undo.push(u); if (ui.undo.length > 60) ui.undo.shift(); };
+// lines whose re-reading changed the measure count with no reliable mapping: 'pieceId.li' -> [before, after]
+const moved = new Map();
+// move the progress, joins and coach notes of line li by fn (see progress.js)
+function shiftMarks(piece, li, fn) {
+  const prog = progOf(piece), r = G.remap(prog, piece.notes, li, fn), was = canon([prog.m, prog.j, prog.jp]);
+  if (piece.notes) piece.notes = r.notes;
+  prog.m = r.m; prog.j = r.j; if (r.jp) prog.jp = r.jp;
+  if (canon([prog.m, prog.j, prog.jp]) !== was) save(prog);
+}
+// rests that fill one measure of this meter
+function fill(time) {
+  let left = M.meter(time).len;
+  const out = [];
+  for (const [b, dot] of [[1, 1], [1, 0], [2, 1], [2, 0], [4, 1], [4, 0], [8, 1], [8, 0], [16, 0], [32, 0]]) {
+    const t = ((M.Q * 4) / b) * (dot ? 1.5 : 1);
+    while (left >= t - 1) { out.push(`r:${b}${dot ? '.' : ''}`); left -= t; }
+  }
+  return out.join(' ') || 'r:1';
+}
+
 function tidy(r) {
-  const key = (k) => (Number.isInteger(k) && Math.abs(k) <= 7 ? k : undefined), time = (t) => (/^\d{1,2}\/(1|2|4|8|16)$/.test(t) ? t : undefined);
+  const key = (k) => (Number.isInteger(k) && Math.abs(k) <= 7 ? k : undefined), time = (t) => { const m = /^(\d{1,2})\/(1|2|4|8|16)$/.exec(t); return m && +m[1] >= 1 && +m[1] <= 32 ? t : undefined; };
   const out = { key: key(r?.key) ?? 0, time: time(r?.time), measures: [] };
   for (const m of Array.isArray(r?.measures) ? r.measures.slice(0, 20) : []) {
     const q = { v: (Array.isArray(m?.v) ? m.v : []).filter((s) => typeof s === 'string' && s.trim()).slice(0, 4).map((s) => s.trim().slice(0, 900)) };
@@ -458,9 +606,12 @@ function vCheck(piece) {
   const head = () => {
     const run = reading.get(piece.id), done = piece.lines.filter((l) => l.state === 'done').length, all = piece.lines.length, busy = run?.busy.size;
     const flags = look(piece).ms.filter((m) => m.issues.length || m.unsure).length;
+    const lost = piece.lines.flatMap((l, i) => (loose.has(piece.id + '.' + i) ? [i + 1] : [])), unread = lost.filter((n) => piece.lines[n - 1].state !== 'done');
+    const names = (a) => (a.length === 1 ? 'line ' + a[0] : 'lines ' + a.slice(0, -1).join(', ') + ' and ' + a.at(-1));
     top.replaceChildren(h('div', { class: 'note', style: 'margin-top:14px' },
       h('p', { role: 'status' }, busy ? `${done} of ${all} lines read. A line takes up to two minutes. Keep this page open; you can already practice the lines that are done.` : done < all ? `${done} of ${all} lines read.` : flags ? `All ${all} lines read. ${flags} ${flags === 1 ? 'measure needs' : 'measures need'} a look.` : `All ${all} lines read, and every measure adds up.`),
       run?.halt && h('p', { class: 'flag' }, run.halt), !cap.images && cap.asked && done < all && h('p', { class: 'flag' }, COPY.images_unavailable),
+      lost.length > 0 && h('p', { class: 'flag', id: 'nophoto' }, `The photo of ${names(lost)} could not be stored, so it is only on this page. ${unread.length ? `Keep this page open until ${names(unread)} ${unread.length === 1 ? 'is' : 'are'} read, or photograph the page again.` : 'After a reload it can’t be compared.'} Still trying to store it.`),
       h('div', { class: 'row', style: 'margin-top:10px' }, done > 0 && btn('Start practicing', () => go('piece', piece.id), 'go'), !busy && done < all && cap.images > 0 && btn('Continue reading', () => { const r = reading.get(piece.id); if (r) r.err = null; read(piece); }))));
   };
   const sheet = (li) => {
@@ -474,7 +625,9 @@ function vCheck(piece) {
       h('div', { class: 'row' }, h('h3', { class: 'grow' }, `Line ${li + 1}`, ms.length ? h('span', { class: 'mut', style: 'font:400 15px Figtree,sans-serif' }, `  ${M.spanName(ms).toLowerCase()}`) : ''),
         ms.length > 0 && btn(live === li ? 'Stop' : 'Play', () => play(li)), cap.images > 0 && src && !busy && l.state !== 'wait' && btn('Read again', () => again(li))),
       src ? h('div', { class: 'strip', style: 'margin-top:8px' }, h('img', { src, alt: `Photo of line ${li + 1}`, onerror: (ev) => ev.target.parentNode.remove() })) : '',
-      busy ? h('p', { class: 'mut', style: 'margin-top:10px', role: 'status' }, 'Reading this line…') : run?.err?.[li] ? h('p', { class: 'flag', style: 'margin-top:10px' }, run.err[li]) : l.state === 'wait' ? h('p', { class: 'mut', style: 'margin-top:10px' }, 'Waiting its turn.') : l.state === 'fail' ? h('p', { class: 'flag', style: 'margin-top:10px' }, 'This line wasn’t read.') : '',
+      busy ? h('p', { class: 'mut', style: 'margin-top:10px', role: 'status' }, 'Reading this line…') : run?.err?.[li] ? h('p', { class: 'flag', style: 'margin-top:10px' }, run.err[li]) : !src && l.state !== 'done' && l.page != null ? h('p', { class: 'flag', style: 'margin-top:10px' }, 'The photo of this line wasn’t stored, so it can’t be read. Photograph the page again.') : l.state === 'wait' ? h('p', { class: 'mut', style: 'margin-top:10px' }, 'Waiting its turn.') : l.state === 'fail' ? h('p', { class: 'flag', style: 'margin-top:10px' }, 'This line wasn’t read.') : '',
+      moved.has(piece.id + '.' + li) && h('p', { class: 'flag', style: 'margin-top:10px' }, `This reading has ${moved.get(piece.id + '.' + li)[1]} measures where the last one had ${moved.get(piece.id + '.' + li)[0]}. Practice progress stays with the measure numbers, so on this line it may now be on other music: have a look at its sections, or undo the reading.`),
+      l.measures && !l.measures.length && h('div', { class: 'row', style: 'margin-top:10px' }, h('span', { class: 'mut grow' }, 'This line has no measures.'), btn('Add measure', () => addFirst(li))),
       ms.length ? h('div', { class: 'sheet', style: 'margin-top:6px' }) : '',
       ...ms.filter((m) => m.issues.length || m.unsure).map((m) => h('p', { class: 'flag' }, btn(`Measure ${m.no || 'pickup'}`, () => pick({ li, mi: m.mi }), 'txt'), ': ' + [...m.issues, ...(m.unsure ? ['hard to read in the photo'] : [])].join('; '))));
     const st = e.querySelector('.strip');
@@ -515,14 +668,20 @@ function vCheck(piece) {
     panel();
   }
   const meas = () => piece.lines[ui.sel.li].measures[ui.sel.mi];
-  const commit = (fn) => {
+  // o.to: the last line the edit touches; o.marks: it moves measures, so undo puts the line's progress back too
+  const commit = (fn, o = {}) => {
     const { li } = ui.sel;
-    ui.undo.push({ id: piece.id, li, was: clone(piece.lines[li]) });
-    if (ui.undo.length > 60) ui.undo.shift();
+    remember({ id: piece.id, li, lines: piece.lines.slice(li, (o.to ?? li) + 1).map((l, k) => [li + k, clone(l)]), marks: o.marks ? G.snap(progOf(piece), piece.notes, li) : null });
     fn();
     save(piece);
     piece.lines.forEach((l, i) => i >= li && l.measures && (i === li || cells[i].drawn) && cell(i));
     head(); panel();
+  };
+  const addFirst = (li) => {
+    const old = ui.sel, time = piece.lines[li].time || look(piece).ms.filter((x) => x.li < li).at(-1)?.time || '4/4';
+    ui.sel = { li, mi: 0 };
+    commit(() => piece.lines[li].measures.push({ v: [fill(time)] }));
+    if (old && old.li !== li) sheet(old.li);
   };
   const token = (fn) => commit(() => {
     const { vi, ti, ni } = ui.sel, v = M.splitVoice(meas().v[vi]), t = M.parseToken(v[ti]), r = fn(t, t.notes[ni], v);
@@ -533,31 +692,44 @@ function vCheck(piece) {
   const undo = () => {
     const i = ui.undo.findLastIndex((u) => u.id === piece.id);
     if (i < 0) return;
-    const [u] = ui.undo.splice(i, 1);
-    piece.lines[u.li] = u.was;
+    const [u] = ui.undo.splice(i, 1), old = ui.sel;
+    for (const [k, l] of u.lines) piece.lines[k] = l;
+    if (u.marks) {
+      const prog = progOf(piece), r = G.unsnap(prog, piece.notes, u.li, u.marks), was = canon([prog.m, prog.j, prog.jp]);
+      prog.m = r.m; prog.j = r.j; if (r.jp) prog.jp = r.jp;
+      if (piece.notes) piece.notes = r.notes;
+      if (canon([prog.m, prog.j, prog.jp]) !== was) save(prog);
+    }
+    moved.delete(piece.id + '.' + u.li);
     save(piece);
-    ui.sel = null;
     piece.lines.forEach((l, k) => k >= u.li && l.measures && cell(k));
-    head(); panel();
+    // the panel stays open on the same line, so undo can be tapped again
+    const n = piece.lines[u.li].measures?.length || 0;
+    ui.sel = old?.li === u.li && old.mi < n ? old : { li: u.li, mi: Math.max(0, Math.min(old?.li === u.li ? old.mi : 0, n - 1)) };
+    head(); pick(ui.sel);
   };
   function panel() {
     const s = ui.sel;
     edit.hidden = !s;
     if (!s) return edit.replaceChildren();
-    const m = look(piece).ms.find((x) => x.li === s.li && x.mi === s.mi);
-    if (!m) { ui.sel = null; return panel(); }
+    const m = look(piece).ms.find((x) => x.li === s.li && x.mi === s.mi), can = ui.undo.some((u) => u.id === piece.id);
+    const bar = (name) => h('div', { class: 'row' }, h('b', { class: 'grow' }, name), can && btn('Undo', undo), btn('Done', () => { const li = ui.sel.li; ui.sel = null; sheet(li); panel(); }, 'go'));
+    if (!m) {
+      if (!can || !piece.lines[s.li]) { ui.sel = null; return panel(); }
+      return edit.replaceChildren(h('div', { class: 'in' }, bar(`Line ${s.li + 1}`)));
+    }
     const ev = s.ti != null && m.voices.find((v) => v.vi === s.vi)?.events.find((e) => e.ti === s.ti), n = ev && ev.notes[s.ni];
-    const bar = (name) => h('div', { class: 'row' }, h('b', { class: 'grow' }, name), ui.undo.some((u) => u.id === piece.id) && btn('Undo', undo), btn('Done', () => { const li = ui.sel.li; ui.sel = null; sheet(li); panel(); }, 'go'));
     if (!n) {
       const v = [...meas().v, ''].slice(0, 4);
       edit.replaceChildren(h('div', { class: 'in' }, bar(`Measure ${m.no || 'pickup'}`),
-        ...v.map((t, i) => h('input', { id: 'v' + i, value: t, spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', 'aria-label': `Voice ${i + 1}`, placeholder: i ? 'Another voice, such as E3:2.' : 'E5:8 D5:8 C5+G4:4', onchange: (e) => commit(() => { const a = [...meas().v]; a[i] = e.target.value.trim(); meas().v = a.filter(Boolean); delete meas().unsure; }) })),
+        // an emptied voice keeps its place while a later one has notes, so the bass doesn't move up into voice 1
+        ...v.map((t, i) => h('input', { id: 'v' + i, value: t, spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', 'aria-label': `Voice ${i + 1}`, placeholder: i ? 'Another voice, such as E3:2.' : 'E5:8 D5:8 C5+G4:4', onchange: (e) => commit(() => { const a = [...meas().v]; while (a.length < i) a.push(''); a[i] = e.target.value.trim(); while (a.length && !a.at(-1)) a.pop(); meas().v = a; delete meas().unsure; }) })),
         h('p', { class: 'small mut' }, 'Pitch:length, as in E5:8 or F#4:4. for dotted. + stacks a chord, r:4 is a rest, t after the length is a triplet, _ ties, @3 sets the string.'),
         h('div', { class: 'scroll' },
           h('select', { id: 'f-time', 'aria-label': 'Meter from here', style: 'width:auto', onchange: (e) => commit(() => { meas().time = e.target.value; if (s.mi === 0) piece.lines[s.li].time = e.target.value; }) }, [...new Set([m.time, '2/4', '3/4', '4/4', '2/2', '3/8', '6/8', '9/8', '12/8', '3/2', '5/4'])].map((t) => h('option', { value: t, selected: t === m.time }, t))),
-          h('select', { id: 'f-key', 'aria-label': 'Key signature from here', style: 'width:auto', onchange: (e) => commit(() => { const k = +e.target.value; piece.lines.forEach((l, i) => { if (i > s.li && l.key === m.key) l.key = k; }); if (s.mi === 0) piece.lines[s.li].key = k; else meas().key = k; }) }, Array.from({ length: 15 }, (_, i) => i - 7).map((k) => h('option', { value: String(k), selected: k === m.key }, k ? `${Math.abs(k)} ${k > 0 ? '♯' : '♭'}` : 'No ♯ or ♭'))),
-          btn('Add measure after', () => commit(() => piece.lines[s.li].measures.splice(s.mi + 1, 0, { v: ['r:1'] }))),
-          btn('Delete measure', () => commit(() => piece.lines[s.li].measures.splice(s.mi, 1))))));
+          h('select', { id: 'f-key', 'aria-label': 'Key signature from here', style: 'width:auto', onchange: (e) => commit(() => { const k = +e.target.value; piece.lines.forEach((l, i) => { if (i > s.li && l.key === m.key) l.key = k; }); if (s.mi === 0) { piece.lines[s.li].key = k; delete meas().key; } else meas().key = k; }, { to: piece.lines.length - 1 }) }, Array.from({ length: 15 }, (_, i) => i - 7).map((k) => h('option', { value: String(k), selected: k === m.key }, k ? `${Math.abs(k)} ${k > 0 ? '♯' : '♭'}` : 'No ♯ or ♭'))),
+          btn('Add measure after', () => commit(() => { piece.lines[s.li].measures.splice(s.mi + 1, 0, { v: [fill(m.time)] }); shiftMarks(piece, s.li, G.insertAt(s.mi + 1)); }, { marks: true })),
+          btn('Delete measure', () => commit(() => { piece.lines[s.li].measures.splice(s.mi, 1); shiftMarks(piece, s.li, G.deleteAt(s.mi)); }, { marks: true })))));
       return;
     }
     const step = (d) => token((t, q) => { const i = 'CDEFGAB'.indexOf(q.step) + d; q.oct += Math.floor(i / 7); q.step = 'CDEFGAB'[(i + 7) % 7]; q.acc = ''; q.string = 0; q.finger = null; });
@@ -574,7 +746,7 @@ function vCheck(piece) {
         btn('Add after', () => token((t, q, v) => { v.splice(s.ti + 1, 0, M.formatToken({ ...t, tie: false, slur: false, notes: [{ ...q, string: 0, finger: null }] })); ui.sel = { ...s, ti: s.ti + 1, ni: 0 }; return false; })),
         btn('Delete note', () => token((t) => { t.notes.splice(s.ni, 1); if (!t.notes.length) t.rest = true; ui.sel = { li: s.li, mi: s.mi }; })),
         btn('Edit measure as text', () => pick({ li: s.li, mi: s.mi })))));
-    A.pluck(n.midi + capo, null, 1);
+    if (!hush) A.pluck(n.midi + capo, null, 1);
   }
   if (ui.sel) pick(ui.sel);
 }
@@ -609,7 +781,7 @@ function vPiece(piece) {
         sel('Section length', 's-size', [['0', 'Automatic'], ['1', '1 measure'], ['2', '2 measures'], ['4', '4 measures'], ['8', '8 measures']], String(piece.size), (v) => { piece.size = +v; }),
         sel('Learning order', 's-order', [['start', 'From the start'], ['hard', 'Hardest first']], piece.order, (v) => { piece.order = v; })),
       xmlOut(piece),
-      h('div', { class: 'row', style: 'margin-top:26px' }, confirmBtn('Reset progress', 'Reset all progress?', () => { progs.delete(piece.id); save({ kind: 'prog', id: piece.id, m: {}, j: {} }); render(); }), !piece.example && confirmBtn('Delete piece', 'Delete for good?', () => remove(piece)))));
+      h('div', { class: 'row', style: 'margin-top:26px' }, confirmBtn('Reset progress', 'Reset all progress?', () => { const now = Date.now(); save(put(progOf(piece), { kind: 'prog', id: piece.id, m: {}, j: {}, reset: now, last: now })); render(); }), !piece.example && confirmBtn('Delete piece', 'Delete for good?', () => remove(piece)))));
   function sel(name, id, opts, val, set) { return h('label', {}, name, h('select', { id, onchange: (e) => { set(e.target.value); save(piece); const y = scrollY; render(); scrollTo(0, y); } }, opts.map(([v, t]) => h('option', { value: v, selected: v === val }, t)))); }
 }
 function confirmBtn(text, ask, fn) {
@@ -617,10 +789,9 @@ function confirmBtn(text, ask, fn) {
   return btn(text, (e) => { if (armed) return fn(); armed = 1; e.target.textContent = ask; e.target.style.color = 'var(--red)'; setTimeout(() => { armed = 0; e.target.textContent = text; e.target.style.color = ''; }, 4000); });
 }
 async function remove(piece) {
-  reading.get(piece.id)?.ctl.abort(); reading.delete(piece.id);
-  pieces.delete(piece.id); progs.delete(piece.id); fresh.delete(piece.id);
+  drop(piece.id);
   for (const k of ['piece-' + piece.id, 'prog-' + piece.id]) {
-    clearTimeout(pend.get(k)?.timer); pend.delete(k);
+    clearTimeout(pend.get(k)?.timer); pend.delete(k); unjournal(k, Infinity);
     if (cap.col) (chain.get(k) || Promise.resolve()).then(() => cap.col.doc(k).delete()).catch(() => saved('The piece could not be deleted. Try again.'));
     else { const d = local.get('docs', {}); delete d[k]; local.set('docs', d); }
   }
@@ -642,7 +813,7 @@ function vPractice(piece) {
   const flat = order.flatMap((m) => m.slices.map((s) => ({ m, s })));
   const st = isSec ? stage(prog, sec) : 4, skip = (k) => (k === 2 && !sec.multi ? 3 : k);
   let step = isSec ? skip(pr.step ?? Math.min(st, 4)) : isJoin ? 4 : 0;
-  let pct = isJoin ? prog.jp?.[sec.id] || 70 : run ? 100 : 0, clean = 0, at = -1, part = 'all', msg = '', score;
+  let pct = isJoin ? prog.jp?.[sec.id] || 70 : run ? 100 : 0, clean = 0, at = -1, part = 'all', msg = '', score, fin = false;
   const top = Math.min(...ms.flatMap((m) => m.voices.map((v) => v.vi))), quiet = (vi) => (part === 'mel' ? vi !== top : part === 'bass' ? vi === top : false);
 
   const say = h('p', { class: 'say', 'aria-live': 'polite' }), steps = h('div', { class: 'steps' }), sheet = h('div', { class: 'sheet' }), act = h('div', { class: 'row' }), board = h('div', { id: 'board', hidden: !prefs.board });
@@ -676,7 +847,7 @@ function vPractice(piece) {
 
   function setStep(k, note = '') {
     player.stop();
-    step = skip(k); clean = 0; at = -1; part = 'all'; msg = note;
+    step = skip(k); clean = 0; at = -1; part = 'all'; msg = note; fin = false;
     if (isSec) pct = step === 4 ? (st >= 5 ? 100 : rec(prog, sec).p || 60) : BASE[step];
     pr.step = step;
     paint(); draw(); show();
@@ -697,14 +868,14 @@ function vPractice(piece) {
     const was = pct;
     if (ok && pct >= 100) return done();
     pct = Math.max(40, Math.min(100, pct + (ok ? 10 : -10)));
-    if (isJoin) { prog.jp = { ...prog.jp, [sec.id]: pct }; save(prog); }
+    if (isJoin) { prog.jp = { ...prog.jp, [sec.id]: pct }; prog.last = Date.now(); save(prog); }
     else if (isSec) mark(piece, sec, stage(prog, sec) >= 5 && !ok ? { s: 4, p: pct, i: 1 } : { p: pct });
     player.setTempo((piece.tempo * pct) / 100);
     msg = ok ? (pct === 100 ? 'Full tempo. One clean pass and it is learned.' : '') : was === pct ? 'Go back to the slow step for a few passes.' : '';
     paint();
   }
   function done() {
-    player.stop();
+    player.stop(); fin = true; // nothing is rated now until a step is chosen again
     if (isJoin) { prog.j[sec.id] = 1; prog.last = Date.now(); save(prog); }
     else { const i = st >= 5 ? Math.min(60, Math.round((rec(prog, sec).i || 1) * 2.2)) : 1; mark(piece, sec, { s: 5, p: 100, i, d: day(i) }); }
     const next = tasks(piece).find((t) => !(t.kind === pr.kind && t.i === pr.i));
@@ -769,34 +940,36 @@ function vPractice(piece) {
     if (e.key === ' ') { if (e.target.matches('button:focus-visible')) return; e.preventDefault(); toggle(); }
     else if (fwd || rev) {
       if (step === 1 && isSec) { e.preventDefault(); at >= flat.length - 1 && fwd ? finish(1) : walk(fwd ? 1 : -1); }
-      else if (step >= 3 && act.childElementCount) { e.preventDefault(); rate(fwd); }
+      else if (step >= 3 && !fin && act.childElementCount) { e.preventDefault(); rate(fwd); }
     }
   };
   let w = sheet.clientWidth;
   const ro = new ResizeObserver(() => { if (Math.abs(sheet.clientWidth - w) > 4) { w = sheet.clientWidth; draw(); show(); } });
   ro.observe(sheet);
   addEventListener('keydown', key);
-  cleanup = () => { player.stop(); removeEventListener('keydown', key); ro.disconnect(); };
+  cleanup = () => { player.stop(); asking?.abort(); removeEventListener('keydown', key); ro.disconnect(); };
   isSec ? setStep(step) : (paint(), draw(), show());
 }
 
 /* ---------- coach ---------- */
 
+let asking = null; // the coach request in flight
+
 function coach(piece, sec, ms, bpm) {
   if (cap.asked && !cap.sample) return '';
   const out = h('div', {}), box = h('textarea', { id: 'ask', rows: 2, placeholder: 'How do I prepare the shift in this measure?', 'aria-label': 'Your question' }), id = sec ? ms[0].id + '-' + ms.at(-1).id : 'all';
-  let ctl = null;
   const show = (a) => h('div', { class: 'ans' }, h('b', {}, a.q), h('span', {}, a.a));
   const past = () => (piece.notes?.[id] || []);
   past().forEach((a) => out.append(show(a)));
   const ask = async (q) => {
-    if (!q.trim() || ctl) return;
+    if (!q.trim() || asking) return;
     if (!cap.sample) { out.prepend(h('p', { class: 'flag' }, 'Claude isn’t ready yet. Try again in a moment.')); return; }
-    ctl = new AbortController();
-    const text = h('span', {}, 'Thinking…'), stop = btn('Stop', () => ctl?.abort(), 'txt small'), e = h('div', { class: 'ans' }, h('b', {}, q), text, ' ', stop);
+    const ctl = asking = new AbortController(); // aborted when the view goes away or the piece is deleted
+    const text = h('span', {}, 'Thinking…'), stop = btn('Stop', () => ctl.abort(), 'txt small'), e = h('div', { class: 'ans' }, h('b', {}, q), text, ' ', stop);
     out.prepend(e);
     try {
       const { text: a } = await cap.sample(coachPrompt({ piece, ms, bpm: bpm(), q, past: past().slice(0, 3), tuning: M.TUNINGS[piece.tuning].name, capo: M.capoOf(piece) }), { signal: ctl.signal, cache: false, onText: ({ text: t }) => { text.textContent = t; } });
+      if (ctl.signal.aborted || gone.has(piece.id)) throw { code: 'cancelled' };
       text.textContent = a;
       piece.notes = { ...piece.notes, [id]: [{ q, a: a.slice(0, 2500) }, ...past()].slice(0, 6) };
       save(piece);
@@ -806,7 +979,8 @@ function coach(piece, sec, ms, bpm) {
       else if (err?.code === 'cancelled') e.remove();
       else text.textContent = { not_granted: 'Claude wasn’t allowed to answer here.', rate_limited: 'Claude’s limit was reached. Try again later.' }[err?.code] || 'No answer came back. Try again.';
     }
-    ctl = null; stop.remove();
+    if (asking === ctl) asking = null;
+    stop.remove();
   };
   return h('div', { style: 'margin-top:26px' }, h('h3', {}, 'Ask the coach'),
     h('div', { class: 'row', style: 'margin-block:10px' }, ['What is hard here?', 'Suggest a right-hand fingering', 'How should it sound?', 'Help me memorize it'].map((q) => btn(q, () => ask(q)))),

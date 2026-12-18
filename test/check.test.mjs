@@ -160,16 +160,16 @@ test('check view: a measure edited as text, measures added and deleted', async (
   await page.waitForFunction(() => /Measure 3,/.test(document.querySelector('#edit b.grow')?.textContent));
   await edit('Edit measure as text');
   await edit('Add measure after');
-  await expectStored((p) => p.lines[0].measures.length === 5 && p.lines[0].measures[3].v[0] === 'r:1');
+  await expectStored((p) => p.lines[0].measures.length === 5 && p.lines[0].measures[3].v[0] === 'r:2.');
   assert.equal(await page.inputValue('#v0'), 'E6:4 C6:8 D6:8 E6:8 F6:8', 'the selection stays on measure 3');
   await edit('Delete measure'); // deletes the selected measure 3; the selection moves on to the new one
-  await expectStored((p) => p.lines[0].measures.length === 4 && p.lines[0].measures[2].v[0] === 'r:1');
+  await expectStored((p) => p.lines[0].measures.length === 4 && p.lines[0].measures[2].v[0] === 'r:2.');
   await edit('Delete measure');
   await expectStored((p) => p.lines[0].measures.length === 3 && p.lines[0].measures[2].v[0] === 'G6:4 G5:4 G5:4');
   assert.deepEqual(env.errors, []);
 });
 
-test('a measure added in 3/4 is a full-measure rest, not flagged', { todo: 'bug: "Add measure after" inserts r:1, which is 4 beats and gets flagged in 3/4 (and lengthens the measure)' }, async () => {
+test('a measure added in 3/4 is a full-measure rest, not flagged', async () => {
   await edit('Add measure after');
   await expectStored((p) => p.lines[0].measures.length === 4);
   assert.ok(!(await flags(0)).some((t) => /Measure 4:/.test(t)), (await flags(0)).join(' / '));
@@ -348,7 +348,7 @@ test('garbage answers are cleaned up or rejected without breaking the page', asy
   assert.deepEqual(env.errors, []);
 });
 
-test('the key chosen for a line\'s first measure wins over a key read into that measure', { todo: 'bug: #f-key on measure 1 sets line.key but leaves measures[0].key, which still overrides it in resolve()' }, async () => {
+test('the key chosen for a line\'s first measure wins over a key read into that measure', async () => {
   const n = await readCalls();
   await page.evaluate((i) => { window.replies = { [i]: { key: 1, measures: [{ v: ['C5:2.'], key: 3 }, { v: ['C5:2.'] }] } }; }, n);
   await cell(3).locator('button:has-text("Read again")').click();

@@ -6,6 +6,11 @@
 //   window.readDelay = ms                                  time a reading call takes (default 150)
 //   window.coachFail = code, window.coachDelay = ms        the coach call throws {code}, or takes longer (default 80)
 //   window.saveFail = code                                 every storage write throws {code} until cleared
+//   window.saveDelay = ms                                  each storage write takes this long before it lands (a slow network)
+//   window.shuffle = true                                  every other snapshot hands out each document with its keys in reverse order
+//   window.remote.set(docId, doc), .delete(docId)          another device writes or deletes a document
+//   /?mock&assets                                          an assets capability that keeps uploads in memory (window.assets)
+//   window.uploadFail = n                                  with &assets, the next n uploads throw {code: 'unavailable'} (Infinity: all)
 //   window.mockSeed = [[docId, doc], ...]                  set before the page loads (addInitScript): storage starts with these docs
 //   /?mock&persist                                         storage is backed by sessionStorage, so it survives a reload
 //   /?mock&nohost=sample                                   that capability is unavailable (comma-separated: sample, db, user)
@@ -15,13 +20,25 @@
   if (persist) try { for (const [id, d] of JSON.parse(sessionStorage.getItem('mock.docs') || '[]')) docs.set(id, d); } catch {}
   for (const [id, d] of window.mockSeed || []) if (!docs.has(id)) docs.set(id, copy(d));
   const keep = () => { if (persist) sessionStorage.setItem('mock.docs', JSON.stringify([...docs])); };
-  const snap = () => ({ docs: [...docs].map(([id, d]) => ({ id, exists: true, data: () => d })), metadata: { fromCache: false } });
+  const flip = (x) => (Array.isArray(x) ? x.map(flip) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).reverse().map(([k, v]) => [k, flip(v)])) : x);
+  let fires = 0;
+  const snap = () => { const odd = window.shuffle && fires++ % 2; return { docs: [...docs].map(([id, d]) => ({ id, exists: true, data: () => (odd ? flip(d) : d) })), metadata: { fromCache: false } }; };
   const fire = () => subs.forEach((f) => f(snap()));
   const failSave = () => { if (window.saveFail) throw { code: window.saveFail }; };
   const collection = () => ({
     onSnapshot(f) { subs.push(f); setTimeout(() => f(snap()), 60); return () => {}; },
-    doc: (id) => ({ set: async (d) => { failSave(); docs.set(id, copy(d)); keep(); fire(); }, delete: async () => { failSave(); docs.delete(id); keep(); fire(); } }),
+    doc: (id) => ({
+      set: async (d) => { failSave(); d = copy(d); if (window.saveDelay) await wait(window.saveDelay); docs.set(id, d); keep(); fire(); },
+      delete: async () => { failSave(); docs.delete(id); keep(); fire(); },
+    }),
   });
+  window.remote = { set: (id, d) => { docs.set(id, copy(d)); keep(); fire(); }, delete: (id) => { docs.delete(id); keep(); fire(); } };
+  const blobs = new Map();
+  window.assets = blobs;
+  const assets = {
+    upload: async (blob) => { if (window.uploadFail > 0) { window.uploadFail--; throw { code: 'unavailable' }; } const id = 'a' + blobs.size; blobs.set(id, blob); return { id }; },
+    delete: async (id) => { blobs.delete(id); },
+  };
   const LINES = [
     { key: 1, time: '3/4', title: 'Test minuet', composer: 'Someone', tempo: 100, measures: [{ v: ['D6:4 G5:8 A5:8 B5:8 C6:8', 'G4:2.'] }, { v: ['D6:4 G5:4 G5:4', 'B4:2.'] }, { v: ['E6:4 C6:8 D6:8 E6:8 F6:8', 'C5:2 A4:4'] }, { v: ['G6:4 G5:4 G5:4', 'B4:2 r:4'] }] },
     // measure 3 is deliberately a beat short in the bass
@@ -48,7 +65,7 @@
     return copy(LINES[Math.min(i, 1)]);
   };
   sample.limits = async () => ({ maxPromptBytes: 262144, images: { maxCount: 5, maxInputBytes: 2e7, mediaTypes: ['image/jpeg'] } });
-  const caps = { sample, db: { collection }, user: { id: async () => 'u1' } };
+  const caps = { sample, db: { collection }, user: { id: async () => 'u1' }, ...(q.has('assets') && { assets }) };
   for (const k of off) delete caps[k];
   window.claude = { use: async (name) => caps[name] ?? null };
 })();
