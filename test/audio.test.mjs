@@ -215,6 +215,30 @@ test('the same pitch in two voices at once is plucked once', () => {
   assert.deepEqual(clock.plucks.map((s) => s.midi), [60]);
 });
 
+test('a note shared by two voices rings as long as the longer of them, as loud as the louder', () => {
+  const ms = piece('4/4', [['E4:4 r:4 r:2', 'E4:1']]); // melody and bass on one notehead, a quarter and a whole
+  play({ ms, bpm: 60 }, 1); // (before the end of the piece, whose stop() cuts every note)
+  assert.deepEqual(clock.plucks.map((s) => s.midi), [52]);
+  const [e] = clock.plucks;
+  assert.ok(near(e.stopAt - e.at, 4 + 0.8, 1e-6), `E4 stops after ${e.stopAt - e.at}`);
+  assert.equal(e.level, 0.62); // the melody's level
+  // a whole note tied over in the lower voice, under a quarter in the upper one
+  const tied = piece('4/4', [['E5:4 r:4 r:2', 'E5:1_'], ['r:1', 'E5:1']]);
+  play({ ms: tied, bpm: 60 }, 1);
+  assert.deepEqual(clock.plucks.map((s) => s.midi), [64]);
+  assert.ok(near(clock.plucks[0].stopAt - clock.plucks[0].at, 8 + 0.8, 1e-6));
+  // a muted voice's note doesn't count: with the bass muted, the shared note is the melody's quarter
+  play({ ms, bpm: 60, voices: (vi) => vi === 0 }, 1);
+  assert.ok(near(clock.plucks[0].stopAt - clock.plucks[0].at, 1 + 0.8, 1e-6));
+  play({ ms, bpm: 60, voices: (vi) => vi === 1 }, 1);
+  assert.deepEqual(clock.plucks.map((s) => [s.midi, s.level]), [[52, 0.5]]);
+  assert.ok(near(clock.plucks[0].stopAt - clock.plucks[0].at, 4 + 0.8, 1e-6));
+  // strikes directly: the slur-cut short one loses to the long one
+  const slurred = A.markSlurs(piece('4/4', [['E5:4^ F5:4 r:2', 'E5:1']]));
+  const [x] = A.strikes(slurred[0].slices[0], { rate: Q, plan: A.tiePlan(slurred)[0] });
+  assert.deepEqual([x.midi, x.secs, x.fall], [64, 4, 0.09]);
+});
+
 test('grace notes sound just before their main note', () => {
   const ms = piece('2/4', ['B4:4 ~D5:16 ~E5:16 C5:4']);
   play({ ms, bpm: 60 }, 3);

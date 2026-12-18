@@ -83,15 +83,18 @@ export function resolve(lines, tuning = 'std', capo = 0) {
   const open = TUNINGS[tuning] || TUNINGS.std;
   const low = open.midi[5], high = open.midi[0] + FRETS - capo;
   const setTime = (t, issues) => { if (!t) return; if (meter(t).ok) time = t; else issues.push(`can't count the time signature “${String(t).slice(0, 8)}”`); };
+  // a key is -7..7 sharps (+) or flats (-); any other number is left out and the key before stays
+  const setKey = (k, issues) => { if (typeof k !== 'number') return; if (Number.isInteger(k) && Math.abs(k) <= 7) key = k; else issues.push(`can't use the key signature “${String(k).slice(0, 8)}”`); };
+  const range = (n, issues) => { if (n.midi < low) issues.push('a note below the lowest string'); if (n.midi > high) issues.push('a note above the fretboard'); };
   (Array.isArray(lines) ? lines : []).forEach((line, li) => {
     if (!line || !Array.isArray(line.measures)) return;
     const lineIssues = [];
-    if (Number.isFinite(line.key)) key = line.key;
+    setKey(line.key, lineIssues);
     setTime(line.time, lineIssues);
     line.measures.forEach((src, mi) => {
       if (!src || typeof src !== 'object') return;
       const issues = lineIssues.splice(0), voices = [];
-      if (Number.isFinite(src.key)) key = src.key;
+      setKey(src.key, issues);
       setTime(src.time, issues);
       const met = meter(time);
       (Array.isArray(src.v) ? src.v : typeof src.v === 'string' ? [src.v] : []).forEach((text, vi) => {
@@ -110,15 +113,14 @@ export function resolve(lines, tuning = 'std', capo = 0) {
         if (events.length) voices.push({ vi, events, total: Math.round(t) });
       });
 
-      // accidentals: printed one, else earlier in this measure, else tied over (same voice, first beat), else the key
+      // accidentals: printed one, else tied over (same voice, first beat), else earlier in this measure, else the key
       const seen = {}, all = voices.flatMap((v) => v.events).sort((a, b) => a.t - b.t || a.vi - b.vi), next = {};
       const longest = Math.max(0, ...voices.map((v) => v.total));
       for (const ev of all) {
-        for (const g of ev.graces) for (const n of g.notes) alter(n, seen, key, {});
+        for (const g of ev.graces) for (const n of g.notes) { alter(n, seen, key, {}); range(n, issues); }
         for (const n of ev.notes) {
           alter(n, seen, key, ev.t === 0 ? carry[ev.vi] || {} : {});
-          if (n.midi < low) issues.push('a note below the lowest string');
-          if (n.midi > high) issues.push('a note above the fretboard');
+          range(n, issues);
           if (ev.tie && ev.t + ev.ticks >= longest - 1) (next[ev.vi] ||= {})[n.step + n.oct] = n.alter;
         }
       }
@@ -163,8 +165,8 @@ export function resolve(lines, tuning = 'std', capo = 0) {
 function alter(n, seen, key, tied) {
   const k = n.step + n.oct;
   if (n.acc) n.alter = seen[k] = ALTER[n.acc];
+  else if (k in tied) n.alter = tied[k]; // a tie keeps its pitch, whatever another voice prints at the same instant
   else if (k in seen) n.alter = seen[k];
-  else if (k in tied) n.alter = tied[k];
   else n.alter = keyAlter(n.step, key);
   n.midi = (n.oct + 1) * 12 + SEMI[n.step] + n.alter - 12; // written an octave above sounding
   n.vex = n.step.toLowerCase() + (n.alter ? ACC[n.alter] : '') + '/' + n.oct;
@@ -265,11 +267,17 @@ export function assignTab(measures, tuning = 'std', capo = 0) {
     }
   }
   fingers(slices);
-  for (const m of measures) for (const v of m.voices) for (const ev of v.events) for (const g of ev.graces) for (const n of g.notes) graceTab(n, ev.notes[0], open, top);
-
   // what could not be placed as written is flagged on its measure
   for (const m of measures) {
     const flag = (x) => { if (!m.issues.includes(x)) m.issues.push(x); };
+    for (const v of m.voices) for (const ev of v.events) for (const g of ev.graces) for (const n of g.notes) {
+      graceTab(n, ev.notes[0], open, top);
+      if (!n.str) flag(n.midi < open[5] ? 'a note below the lowest string' : 'a note above the fretboard'); // resolve says so too, with the same capo
+    }
+    for (const s of m.slices) {
+      const fr = s.notes.filter((n) => n.fret > 0).map((n) => n.fret + capo);
+      if (s.stuck || (fr.length && reach(Math.min(...fr), Math.max(...fr)) > REACH)) flag('a chord that can’t be fingered');
+    }
     for (const s of m.slices) for (const n of s.notes) {
       if (!n.str && open.some((o) => n.midi - o >= 0 && n.midi - o <= top)) flag('a chord that can’t be fingered');
       if (n.str && n.string && n.str !== n.string) flag('the printed string doesn’t fit this note');
@@ -279,10 +287,17 @@ export function assignTab(measures, tuning = 'std', capo = 0) {
   return measures;
 }
 
+// a grace note goes on its main note's string if it fits there under the top fret, else on the first string it fits
 function graceTab(n, main, open, top) {
-  const on = main?.str && n.midi - open[main.str - 1] >= 0 ? main.str : open.findIndex((o) => n.midi - o >= 0 && n.midi - o <= top) + 1;
+  const fits = (s) => s > 0 && n.midi - open[s - 1] >= 0 && n.midi - open[s - 1] <= top;
+  const on = fits(main?.str) ? main.str : open.findIndex((_, i) => fits(i + 1)) + 1;
   n.str = on; n.fret = on ? n.midi - open[on - 1] : null;
 }
+
+// How far the hand has to open for frets lo..hi (counted from the nut, so a capo moves them up), in scale lengths:
+// frets 1-5 at the nut are about 0.19, 1-6 0.24. Beyond 0.25 no hand reaches (1-7 at the nut, 3-10, 7-16, 12 to 19+).
+const reach = (lo, hi) => 2 ** (-lo / 12) - 2 ** (-hi / 12);
+const REACH = 0.25;
 
 function combos(notes, open, top) {
   const opts = notes.map((n) => {
@@ -407,8 +422,10 @@ function fingers(slices) {
       if (down.length && !(cands[0]?.cost < 8)) { // the held notes are in the way: rather lift one, or all, than cross fingers
         for (const lift of [...(down.length > 1 ? down.map((h) => [h]) : []), down]) cands.push(...hands(list, down.filter((h) => !lift.includes(h)), s.pos, ring, st.last).map((a) => ({ ...a, cost: a.cost + 2 * lift.length, lift })));
       }
-      if (!cands.length) cands = [{ cost: 20, lift: down, fins: list.map((n) => (n.finger > 0 ? n.finger : Math.min(4, Math.max(1, n.fret - s.pos + 1)))) }];
-      for (const a of cands) next.push({ cost: st.cost + a.cost, prev: st, fins: a.fins, list, hold: a.lift.length ? held.filter((h) => !a.lift.includes(h)) : held });
+      // no hand shape fits (more than four fingers, or a finger on two frets): a guess, flagged by assignTab
+      if (!cands.length && ring.length > opens.length) cands = hands(list, [], s.pos, opens, st.last).map((a) => ({ ...a, cost: a.cost + 3, lift: down })); // damp a ringing open string under a barre
+      if (!cands.length) cands = [{ cost: 20, lift: down, stuck: true, fins: list.map((n) => (n.finger > 0 ? n.finger : Math.min(4, Math.max(1, n.fret - s.pos + 1)))) }];
+      for (const a of cands) next.push({ cost: st.cost + a.cost, prev: st, fins: a.fins, list, stuck: !!a.stuck, hold: a.lift.length ? held.filter((h) => !a.lift.includes(h)) : held });
     }
     next.sort((a, b) => a.cost - b.cost);
     const keys = new Set(), keep = [];
@@ -429,6 +446,7 @@ function fingers(slices) {
     const { s } = slices[i], fin = new Map(st.list.map((x, k) => [x.str, st.fins[k]]));
     for (const n of s.notes) n.fin = n.fret > 0 ? fin.get(n.str) || 0 : undefined;
     s.hold = st.hold.map((h) => ({ str: h.str, fret: h.fret, fin: h.fin }));
+    s.stuck = st.stuck;
   }
 }
 
@@ -436,16 +454,22 @@ function fingers(slices) {
 
 // |: starts a repeat, :| ends one, :|: does both, |:| repeats one measure. A :| without |: goes back to the
 // first full measure, or to just after the previous repeat. Each repeat plays twice; the second time skips
-// the 1st ending. Every :| jumps once at most, so bad input can't loop.
+// the 1st ending. Repeats nest: an inner one plays twice on each pass of the outer one. Every :| jumps once per
+// pass of the repeat around it, and the result is capped, so bad input can't loop.
 export function unroll(ms) {
-  const out = [], done = new Set();
-  let from = Math.max(0, ms.findIndex((m) => !m.pickup)), again = -1;
-  for (let i = 0; i < ms.length && out.length <= ms.length * 2;) {
+  const out = [], open = []; // open: the repeats started and not yet ended, innermost last: {at, back}
+  let base = { at: Math.max(0, ms.findIndex((m) => !m.pickup)), back: false }; // where a :| without |: goes back to
+  for (let i = 0, steps = 0; i < ms.length && out.length < ms.length * 4 && steps < ms.length * 8; steps++) {
     const m = ms[i], bar = m.bar || '';
-    if (/^\|:/.test(bar) && i > again) from = i;
-    if (i > again || m.end !== 1) out.push(m);
-    if (/:\|:?$/.test(bar) && !done.has(i)) { done.add(i); again = i; i = from; continue; }
-    if (done.has(i) && i === again) from = i + 1;
+    if (/^\|:/.test(bar) && open.at(-1)?.at !== i) open.push({ at: i, back: false });
+    const r = open.at(-1) || base;
+    if (!r.back || m.end !== 1) out.push(m);
+    if (/:\|:?$/.test(bar)) {
+      if (!r.back && r.at <= i) { r.back = true; i = r.at; continue; }
+      if (open.length) open.pop();
+      if (!open.length) base = { at: i + 1, back: false };
+      if (bar.endsWith(':|:')) open.push({ at: i + 1, back: false });
+    }
     i++;
   }
   return out;

@@ -410,6 +410,44 @@ test('notes that cannot be placed as written are flagged on their measure', () =
   assert.equal(both.issues.filter((x) => x === 'a chord that can’t be fingered').length, 1);
 });
 
+const CANT = 'a chord that can’t be fingered';
+
+test('a chord that needs more than four fingers, or a hand wider than any, is flagged', () => {
+  const [six] = tabbed(['F5+C#5+A#4+F#4+D4+A#3:1']); // frets 1 to 6, one on each string
+  assert.deepEqual(six.issues, [CANT]);
+  const [far] = tabbed(['G6@1+G3@6:1']); // string 1 fret 15 with string 6 fret 3
+  assert.deepEqual(far.issues, [CANT]);
+  // frets 1 and 7 are too far apart at the nut, not from a capo at 5, where the frets are narrower
+  assert.deepEqual(tabbed(['B5@1+F3@6:1'])[0].issues, [CANT]);
+  assert.deepEqual(assignTab(resolve([{ measures: [{ v: ['E6@1+A#3@6:1'] }] }], 'std', 5), 'std', 5)[0].issues, []);
+  // flagged once, also when the music comes back to it, and running assignTab again adds nothing
+  const twice = tabbed(['F5+C#5+A#4+F#4+D4+A#3:2 F5+C#5+A#4+F#4+D4+A#3:2']);
+  assignTab(twice);
+  assert.deepEqual(twice[0].issues, [CANT]);
+});
+
+test('real shapes are not flagged: open chords, every full barre, wide classical stretches', () => {
+  for (const [notes] of [...Object.values(CHORDS), ...Object.values(SHAPES)]) assert.deepEqual(tabbed([notes + ':1'])[0].issues, [], notes);
+  const name = (m) => ['Cn', 'C#', 'Dn', 'D#', 'En', 'Fn', 'F#', 'Gn', 'G#', 'An', 'A#', 'Bn'][(m + 12) % 12] + (Math.floor((m + 12) / 12) - 1);
+  const chord = (frets) => frets.map((f, i) => (f == null ? null : name(TUNINGS.std.midi[i] + f) + '@' + (i + 1))).filter(Boolean).join('+') + ':1';
+  for (let b = 1; b <= 12; b++) {
+    // E-shape major and minor, A-shape major and minor, all six (or five) strings, frets b to b+2
+    for (const frets of [[b, b, b + 1, b + 2, b + 2, b], [b, b, b, b + 2, b + 2, b], [b, b + 2, b + 2, b + 2, b, null], [b, b + 1, b + 2, b + 2, b, null], [b + 3, b + 1, b + 2, b + 2, b, null]]) {
+      const [m] = tabbed([chord(frets)]);
+      assert.deepEqual(m.issues, [], `${chord(frets)} -> ${shape(m.slices[0])}`);
+    }
+  }
+  // stretches a classical hand makes: frets 1 to 5 across strings, 2 to 6, a 1-4-5 bass and melody, 5 frets in high position
+  for (const frets of [[5, null, null, null, null, 1], [1, 3, 5, null, null, null], [null, 5, null, 2, null, 1], [6, null, 2, null, null, null], [12, null, null, 7, null, null], [17, null, null, 12, null, 13], [null, null, 4, 2, 1, 5]]) {
+    const [m] = tabbed([chord(frets)]);
+    assert.deepEqual(m.issues, [], `${chord(frets)} -> ${shape(m.slices[0])}`);
+  }
+  // the study material above, and random playable chords, are never flagged
+  for (const piece of [SCALE, ARPEGGIO, THIRDS]) assert.deepEqual(tabbed(piece).flatMap((m) => m.issues), []);
+  assert.deepEqual(tabbed(WALTZ, { time: '3/4' }).flatMap((m) => m.issues), []);
+  assert.deepEqual(tabbed(ROMANCE, { key: 1, time: '3/4' }).flatMap((m) => m.issues), []);
+});
+
 test('speed: a dense 100-measure piece is resolved and tabbed well under a second', () => {
   const r = rng(9), list = [];
   for (let i = 0; i < 100; i++) list.push([

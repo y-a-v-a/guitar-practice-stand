@@ -210,17 +210,21 @@ export class Player {
 
 // What one slice sounds like: [{midi, dt (s), secs, level, fall}]. shift = capo; rate = ticks per second;
 // plan = this measure's entry from tiePlan (else the ties as written, from joinTies).
+// One pitch struck by several voices at once (a shared notehead) is one string: plucked once, ringing as long as the
+// longest of them, as loud as the loudest. A muted voice's note doesn't count.
 export function strikes(s, { voices, shift = 0, rate, plan }) {
-  const out = [], done = new Set();
+  const out = [], by = new Map();
   for (const ev of s.evs) {
     if (voices && !voices(ev.vi)) continue;
     ev.graces.forEach((g, i) => g.notes.forEach((n) => out.push({ midi: n.midi + shift, dt: -0.07 * (ev.graces.length - i), secs: 0.1, level: 0.35, fall: 0.09 })));
     for (const n of ev.notes) {
       const ticks = plan?.has(n) ? plan.get(n) : n.heldOver ? 0 : n.ring || n.dur;
-      if (done.has(n.midi) || !ticks) continue;
-      done.add(n.midi);
-      const ring = ticks / rate;
-      out.push({ midi: n.midi + shift, dt: 0, secs: n.cut ? ring : Math.max(0.25, ring), level: (ev.vi ? 0.5 : 0.62) * (n.slurred ? 0.4 : 1), fall: n.cut ? 0.012 : 0.09 });
+      if (!ticks) continue;
+      const ring = ticks / rate, x = { midi: n.midi + shift, dt: 0, secs: n.cut ? ring : Math.max(0.25, ring), level: (ev.vi ? 0.5 : 0.62) * (n.slurred ? 0.4 : 1), fall: n.cut ? 0.012 : 0.09 };
+      const y = by.get(n.midi);
+      if (!y) { by.set(n.midi, x); out.push(x); continue; }
+      if (x.secs > y.secs) Object.assign(y, { secs: x.secs, fall: x.fall });
+      y.level = Math.max(y.level, x.level);
     }
   }
   return out;
