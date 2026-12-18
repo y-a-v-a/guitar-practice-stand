@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { deflateRawSync } from 'node:zlib';
 import * as M from '../site/music.js';
 import { fromMusicXML, parseXML, readScore, toMusicXML } from '../site/musicxml.js';
 
@@ -188,4 +189,133 @@ test('a pickup before a start repeat joins the first section', () => {
 test('the second half of a measure split by a repeat is exported uncounted, with its own number', () => {
   const xml = toMusicXML({ title: 'Split', tuning: 'std', lines: [{ key: 0, time: '3/4', measures: [{ v: ['C5:2.'] }, { v: ['C5:2'], bar: ':|' }, { v: ['C5:4'] }, { v: ['C5:2.'] }] }] });
   assert.deepEqual([...xml.matchAll(/<measure number="([^"]+)"( implicit="yes")?/g)].map((m) => m[1] + (m[2] ? '*' : '')), ['1', '2', '2X*', '3']);
+});
+
+/* ---------- hostile and broken files ---------- */
+
+test('pathological XML returns fast with a warning, never hangs or throws', () => {
+  const inputs = {
+    'DOCTYPE subset never closed': '<!DOCTYPE x ' + '[]'.repeat(100000),
+    'open tags never closed': '<a '.repeat(70000),
+    'deep unclosed tags, unmatched closes': '<a>'.repeat(40000) + '</b>'.repeat(40000),
+    'attribute without =': '<score-partwise ' + 'x'.repeat(250000) + '>',
+    'unpaired quotes': '<a ">'.repeat(50000) + '<b>'.repeat(10000),
+    'comment, CDATA, PI never closed': '<!--' + '<a>'.repeat(50000) + '<![CDATA[' + '<?'.repeat(50000),
+    'lone <': '< '.repeat(120000),
+    'entities': '<score-partwise>' + '&a'.repeat(100000) + '&#99999999999;'.repeat(10000),
+  };
+  for (const [name, xml] of Object.entries(inputs)) {
+    assert.ok(xml.length >= 200000, name);
+    const t0 = performance.now(), r = fromMusicXML(xml), took = performance.now() - t0;
+    assert.ok(took < 300, `${name}: ${took.toFixed(0)} ms`); // about 1-30 ms; before, minutes for the first, seconds for the next two
+    assert.ok(r.warnings.length && Array.isArray(r.lines), name);
+  }
+  // only the first 64 levels nest: a score buried deeper is read with a warning
+  const deep = '<x>'.repeat(70) + readFileSync(fixture('study-tab.musicxml'), 'utf8').replace(/^[\s\S]*?(<score-partwise)/, '$1');
+  assert.equal(parseXML('<a>'.repeat(100)).deep, true);
+  assert.ok(Array.isArray(fromMusicXML(deep).warnings));
+});
+
+test('the reader keeps what the old one read: quotes, entities, CDATA, comments, a DOCTYPE with a subset', () => {
+  const doc = parseXML(`<?xml version="1.0"?><!DOCTYPE s [<!ENTITY x "y">]><!-- c --><s:a b='1>2' c="it's" d=bare e = "x&amp;y"><b/><c x="1"/>t&lt;<![CDATA[<raw>]]><d></a></b>tail</d></s:a>`);
+  const a = doc.c[0];
+  assert.deepEqual([a.n, a.a], ['a', { b: '1>2', c: "it's", d: 'bare', e: 'x&y' }]);
+  assert.deepEqual(a.c.map((x) => x.n), ['b', 'c', 'd']);
+  assert.equal(a.t, 't<<raw>');
+  assert.equal(a.c[2].t, ''); // </a> closes d and a, </b> closes nothing, so the text after them is at the top
+  assert.equal(doc.t, 'tail');
+});
+
+test('a 2 MB score imports in reasonable time', () => {
+  const mel = ['E5', 'F#5', 'G5', 'A5', 'B5', 'C6', 'D6', 'E6'], bass = ['E3', 'A3', 'D4', 'G3'];
+  const ms = Array.from({ length: 640 }, (_, i) => ({ v: [mel.map((n, k) => `${mel[(k + i) % 8]}+${['B4', 'G4', 'C5'][k % 3]}!${'ima'[k % 3]}:8`).join(' '), bass.map((n, k) => `${bass[(k + i) % 4]}@${6 - (k % 2)}:4`).join(' ')] }));
+  const xml = toMusicXML({ title: 'Big', tuning: 'std', tempo: 80, lines: Array.from({ length: 160 }, (_, l) => ({ key: 1, time: '4/4', measures: ms.slice(l * 4, l * 4 + 4) })) });
+  assert.ok(xml.length > 2e6);
+  const t0 = performance.now(), r = fromMusicXML(xml), took = performance.now() - t0;
+  assert.ok(took < 2000, `took ${took.toFixed(0)} ms`); // about 0.15 s on a laptop
+  assert.deepEqual(r.warnings, ['Only the first 200 of 640 measures were imported.']);
+  assert.deepEqual(r.lines[0].measures[0].v, ['B4!i+E5:8 G4!m+F#5:8 C5!a+G5:8 B4!i+A5:8 G4!m+B5:8 C5!a+C6:8 B4!i+D6:8 G4!m+E6:8', 'E3@6:4 A3@5:4 D4@6:4 G3@5:4']); // chords low to high
+});
+
+// a zip file by hand: [{name, data (bytes), method: 0 stored | 8 deflated, size?: claimed size, at?: claimed offset}]
+function zip(entries) {
+  const locals = [], central = [];
+  let at = 0;
+  for (const f of entries) {
+    const name = Buffer.from(f.name), data = f.method === 8 ? deflateRawSync(f.data) : Buffer.from(f.data);
+    const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(f.method, 8); lh.writeUInt32LE(data.length, 18); lh.writeUInt32LE(f.data.length, 22); lh.writeUInt16LE(name.length, 26);
+    const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(f.method, 10); ch.writeUInt32LE(f.size ?? data.length, 20); ch.writeUInt32LE(f.data.length, 24); ch.writeUInt16LE(name.length, 28); ch.writeUInt32LE(f.at ?? at, 42);
+    locals.push(lh, name, data); central.push(ch, name);
+    at += 30 + name.length + data.length;
+  }
+  const cd = Buffer.concat(central), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(at, 16);
+  return new Uint8Array(Buffer.concat([...locals, cd, end]));
+}
+
+test('.mxl: a small file that unpacks to more than 20 MB is refused, damaged offsets are caught', async () => {
+  const score = readFileSync(fixture('study-tab.musicxml'));
+  assert.equal(await readScore(zip([{ name: 'score.musicxml', data: score, method: 8 }])), score.toString('utf8'));
+  assert.equal(await readScore(zip([{ name: 'score.musicxml', data: score, method: 0 }])), score.toString('utf8'));
+  const bomb = zip([{ name: 'score.musicxml', data: Buffer.alloc(30e6, 0x20), method: 8 }]);
+  assert.ok(bomb.length < 100e3);
+  const t0 = performance.now();
+  await assert.rejects(readScore(bomb), /too large/);
+  assert.ok(performance.now() - t0 < 2000);
+  await assert.rejects(readScore(zip([{ name: 'score.musicxml', data: score, method: 0, size: 5e6 }])), /damaged/); // size past the end
+  await assert.rejects(readScore(zip([{ name: 'score.musicxml', data: score, method: 0, at: 4e9 }])), /damaged/); // header past the end
+  await assert.rejects(readScore(zip([{ name: 'score.musicxml', data: score, method: 0, at: 7 }])), /damaged/); // not a local header
+});
+
+/* ---------- ties, split measures, capo, odd text ---------- */
+
+const note = (step, oct, o = '') => `<note>${o.includes('chord') ? '<chord/>' : ''}<pitch><step>${step}</step><octave>${oct}</octave></pitch><duration>4</duration>${o.includes('start') ? '<tie type="start"/>' : ''}${o.includes('stop') ? '<tie type="stop"/>' : ''}<voice>1</voice><type>whole</type></note>`;
+const score = (...measures) => `<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>G</part-name></score-part></part-list><part id="P1">${measures.map((m, i) => `<measure number="${i + 1}">${i ? '' : '<attributes><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change></clef></attributes>'}${m}</measure>`).join('')}</part></score-partwise>`;
+
+test('a tie on only some notes of a chord is left out, with a warning naming the measure', () => {
+  const r = fromMusicXML(score(note('C', 3, 'start') + note('E', 3, 'chord'), note('C', 3, 'stop') + note('E', 3, 'chord')));
+  assert.deepEqual(r.lines[0].measures.map((m) => m.v), [['C4+E4:1'], ['C4+E4:1']]); // C is struck again, E is not held silently
+  assert.deepEqual(r.warnings, ['Measure 1: a tie on only some notes of a chord was left out, so they are played again.']);
+  const all = fromMusicXML(score(note('C', 3, 'start') + note('E', 3, 'chord start'), note('C', 3, 'stop') + note('E', 3, 'chord stop')));
+  assert.deepEqual([all.lines[0].measures[0].v, all.warnings], [['C4+E4:1_'], []]);
+  const later = fromMusicXML(score(note('C', 3) + note('E', 3, 'chord start'), note('E', 3, 'stop')));
+  assert.deepEqual([later.lines[0].measures[0].v, later.warnings.length], [['C4+E4:1'], 1]); // the tie on the second note counts too
+});
+
+test('a measure split by a repeat survives export and import as two halves sharing a number', () => {
+  const piece = { title: 'Split', tuning: 'std', tempo: 72, lines: [{ state: 'done', key: 0, time: '3/4', measures: [{ v: ['C5:2.'] }, { v: ['D5:2'], bar: ':|' }, { v: ['E5:4'] }, { v: ['F5:2.'] }] }] };
+  const back = fromMusicXML(toMusicXML(piece));
+  assert.deepEqual(back.warnings, []);
+  assert.deepEqual(texts(back), texts(piece));
+  assert.deepEqual(back.lines[0].measures.map((m) => m.bar || ''), ['', ':|', '', '']);
+  const ms = M.resolve(back.lines);
+  assert.deepEqual(ms.map((m) => [m.no, m.split, m.len / M.Q, m.issues.length]), [[1, 0, 3, 0], [2, 1, 2, 0], [2, 2, 1, 0], [3, 0, 3, 0]]);
+  assert.deepEqual(shape(back), shape(piece));
+  // the same after a |: in the middle of a measure
+  const start = { ...piece, lines: [{ ...piece.lines[0], measures: [{ v: ['C5:2.'] }, { v: ['D5:2'] }, { v: ['E5:4'], bar: '|:' }, { v: ['F5:2.'], bar: ':|' }] }] };
+  const b2 = fromMusicXML(toMusicXML(start));
+  assert.deepEqual([b2.warnings, texts(b2), M.resolve(b2.lines).map((m) => m.no)], [[], texts(start), [1, 2, 2, 3]]);
+});
+
+test('control characters in titles from storage are left out of the export', () => {
+  const xml = toMusicXML({ ...EXAMPLE, title: 'Ro\u0000man\u0007ce\u001f \ud800x \u00e9\ud83c\udfb8', composer: 'A\u000bB\ttab' });
+  assert.match(xml, /<work-title>Romance x é🎸<\/work-title>/);
+  assert.match(xml, /<creator type="composer">AB\ttab<\/creator>/);
+  assert.equal(wellFormed(xml), 'ok');
+  assert.doesNotMatch(xml, /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/);
+  assert.deepEqual([fromMusicXML(xml).title], ['Romance x é🎸']);
+});
+
+test('a capo is exported in the staff details and read back', () => {
+  const xml = toMusicXML({ ...EXAMPLE, capo: 3 });
+  assert.match(xml, /<staff-details><capo>3<\/capo><\/staff-details>/);
+  assert.equal(fromMusicXML(xml).capo, 3);
+  const both = toMusicXML({ ...TRICKY, capo: 9 });
+  assert.match(both, /<\/staff-tuning><capo>9<\/capo><\/staff-details>/); // after the tuning, as the schema orders it
+  const back = fromMusicXML(both);
+  assert.deepEqual([back.capo, back.tuning, back.warnings], [9, 'dropD', []]);
+  assert.equal('capo' in fromMusicXML(toMusicXML(EXAMPLE)), false); // no capo, no field
+  assert.doesNotMatch(toMusicXML({ ...EXAMPLE, capo: 12 }), /<capo>/); // out of reach, as capoOf says
+  const odd = fromMusicXML(xml.replace('<capo>3</capo>', '<capo>14</capo>'));
+  assert.deepEqual(['capo' in odd, odd.warnings], [false, ['The capo in the file is out of reach and was left out.']]);
 });

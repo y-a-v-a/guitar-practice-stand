@@ -44,13 +44,35 @@ test('after a pickup the repeat goes back to the first full measure', () => {
 test('malformed repeats end and never throw', () => {
   assert.equal(order('a [2b c'), 'abc'); // 2nd ending alone
   assert.equal(order('a [1b c'), 'abc'); // 1st ending without a repeat
-  assert.equal(order('|:a |:b c:| d:| e'), 'abcbcdde'); // nested: each end repeats once, from the latest start
+  assert.equal(order('|:a |:b c:| d'), 'abcbcd'); // a start without an end is ignored
+  assert.equal(order('|:a |:b |:c:| d'), 'abccd');
   assert.equal(order('a:| |:b:| c'), 'aabbc');
   assert.equal(order("'p:| a"), 'pa'); // an end inside the pickup has nothing to go back to
   assert.equal(order('|:a [1b [2c:| d'), 'abcacd'); // endings in the wrong order
   assert.deepEqual(unroll([]), []);
   const many = Array.from({ length: 60 }, (_, i) => ({ id: i, bar: ['|:', ':|', ':|:', '|:|', '||', ''][i % 6], end: i % 4 === 1 ? 1 : i % 7 === 2 ? 2 : 0 }));
   assert.ok(unroll(many).length <= 120);
+  // starts nested deeper and deeper, then as many ends: capped at four times the measures, every measure kept in order once at least
+  const deep = bars(Array.from({ length: 40 }, (_, i) => (i < 20 ? '|:' : '') + String.fromCharCode(97 + (i % 26)) + (i >= 20 ? ':|' : '')).join(' '));
+  const got = unroll(deep);
+  assert.ok(got.length <= 160 && got.length >= 40);
+  assert.deepEqual(got.slice(0, 21), deep.slice(0, 21));
+  // random bars and endings never hang or throw
+  const r = ((s) => () => ((s = (s * 16807) % 2147483647) / 2147483647))(5);
+  for (let k = 0; k < 300; k++) {
+    const ms = Array.from({ length: 1 + Math.floor(r() * 30) }, (_, i) => ({ id: i, bar: ['|:', ':|', ':|:', '|:|', '||', '', '', ''][Math.floor(r() * 8)], end: [0, 0, 1, 2][Math.floor(r() * 4)], pickup: i === 0 && r() < 0.2 }));
+    assert.ok(unroll(ms).length <= ms.length * 4);
+  }
+});
+
+test('nested repeats: the inner one plays twice on each pass of the outer one', () => {
+  assert.equal(order('|:a |:b c:| d:| e'), 'abcbcdabcbcde');
+  assert.equal(order('x |:a |:b:| c:| y'), 'xabbcabbcy');
+  // endings of the inner and of the outer repeat
+  assert.equal(order('|:a |:b [1c:| [2d e:| f'), 'abcbdeabcbdef');
+  assert.equal(order('|:a |:b:| [1c:| [2d'), 'abbcabbd');
+  // after a nested repeat, a :| without |: still goes back to just after it
+  assert.equal(order('|:a |:b:| c:| d e:| f'), 'abbcabbcdedef');
 });
 
 test('a capo takes frets away at the top', () => {
@@ -64,4 +86,17 @@ test('a capo takes frets away at the top', () => {
   const [high] = assignTab(resolve([{ measures: [{ v: ['F#6:1'] }] }], 'std', 9), 'std', 9); // would need fret 14
   assert.deepEqual(high.issues, ['a note above the fretboard']);
   assert.equal(high.slices[0].notes[0].fret, null);
+});
+
+test('a capo limits grace notes too', () => {
+  const grace = (v, capo) => { const [m] = assignTab(resolve([{ measures: [{ v: [v] }] }], 'std', capo), 'std', capo); return [m.voices[0].events[0].graces[0].notes[0], m]; };
+  const [hi, m] = grace('~B6:8 E5:1', 9); // would need fret 19 on string 1, only 10 are left
+  assert.deepEqual([hi.str, hi.fret], [0, null]);
+  assert.deepEqual(m.issues, ['a note above the fretboard']);
+  const [ok, m2] = grace('~D6:8 E5:1', 9); // the top fret, 10 from the capo
+  assert.deepEqual([ok.str, ok.fret, m2.issues], [1, 10, []]);
+  const [off] = grace('~B5:8 E5@2:1', 9); // on the main note's string 2 it would be fret 12: it moves to string 1
+  assert.deepEqual([off.str, off.fret], [1, 7]);
+  const [low] = grace('~F6:8 G6:1', 0); // without a capo, still on the main note's string
+  assert.deepEqual([low.str, low.fret], [1, 13]);
 });

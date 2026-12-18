@@ -18,7 +18,9 @@ const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
 const len = (b, dots, tup) => Math.round(((4 * T) / b) * [1, 1.5, 1.75][dots] * (tup ? TUP[tup][1] / TUP[tup][0] : 1));
 const gcd = (a, b) => (b ? gcd(b, a % b) : a);
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]);
+// XML 1.0 can't hold most control characters or half a surrogate pair, even escaped: they are left out
+const esc = (s) => String(s).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '')
+  .replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]);
 const el = (name, at, ...kids) => {
   const a = Object.entries(at || {}).filter(([, v]) => v != null && v !== false).map(([k, v]) => ` ${k}="${esc(v)}"`).join('');
   const k = kids.flat(Infinity).filter((x) => typeof x === 'string' && x);
@@ -36,7 +38,7 @@ export function toMusicXML(piece) {
   const d = (x) => Math.round(x / g), ties = {}, slurs = {}, body = [];
   const met = ms[0]?.met || M.meter('4/4'), beat = met.beat / M.Q, unit = { 4: 'whole', 2: 'half', 1: 'quarter', 0.5: 'eighth', 0.25: '16th' };
   const bu = unit[beat] ? [unit[beat], false] : unit[beat / 1.5] ? [unit[beat / 1.5], true] : ['quarter', false];
-  const tempo = Math.round(piece.tempo) || 72, open = (M.TUNINGS[piece.tuning] || M.TUNINGS.std).midi;
+  const tempo = Math.round(piece.tempo) || 72, open = (M.TUNINGS[piece.tuning] || M.TUNINGS.std).midi, retuned = !!piece.tuning && piece.tuning !== 'std', capo = M.capoOf(piece);
 
   const note = (e, vi, grace, tuplet) => {
     const ticks = len(e.base, e.dots, e.tup), tm = e.tup && el('time-modification', null, tx('actual-notes', TUP[e.tup][0]), tx('normal-notes', TUP[e.tup][1]));
@@ -65,7 +67,7 @@ export function toMusicXML(piece) {
     const nk = !i || m.key !== prev.key, nt = !i || m.time !== prev.time; // resolve's showKey is false when the change comes with a new line
     if (nk || nt) x.push(el('attributes', null, !i && tx('divisions', T / g), nk && el('key', null, tx('fifths', m.key)), nt && el('time', null, tx('beats', m.met.n), tx('beat-type', m.met.d)),
       !i && el('clef', null, tx('sign', 'G'), tx('line', 2), tx('clef-octave-change', -1)),
-      !i && piece.tuning && piece.tuning !== 'std' && el('staff-details', null, tx('staff-lines', 5), open.map((_, s) => { const p = open[5 - s]; return el('staff-tuning', { line: s + 1 }, tx('tuning-step', NAMES[p % 12][0]), NAMES[p % 12][1] && tx('tuning-alter', 1), tx('tuning-octave', Math.floor(p / 12) - 1)); }))));
+      !i && (retuned || capo) && el('staff-details', null, retuned && tx('staff-lines', 5), retuned && open.map((_, s) => { const p = open[5 - s]; return el('staff-tuning', { line: s + 1 }, tx('tuning-step', NAMES[p % 12][0]), NAMES[p % 12][1] && tx('tuning-alter', 1), tx('tuning-octave', Math.floor(p / 12) - 1)); }), capo && tx('capo', capo))));
     if (!i) x.push(el('direction', { placement: 'above' }, el('direction-type', null, el('metronome', null, tx('beat-unit', bu[0]), bu[1] && '<beat-unit-dot/>', tx('per-minute', tempo))), el('sound', { tempo: +(tempo * beat).toFixed(2) })));
     if (m.pos) x.push(el('direction', { placement: 'above' }, el('direction-type', null, tx('words', m.pos))));
     let at = 0;
@@ -110,22 +112,73 @@ const decode = (s) => s.replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (all, e) => {
   try { return String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : +e.slice(1)); } catch { return all; }
 });
 const local = (n) => n.slice(n.indexOf(':') + 1);
+const space = (c) => c === ' ' || c === '\n' || c === '\t' || c === '\r';
+const DEPTH = 64; // MusicXML nests about eight deep; deeper elements are kept, but at this depth (root.deep says so)
 
+// One pass forward with a cursor, every search an indexOf from the cursor, so no input takes longer than linear time:
+// what is cut off at the end (a tag, comment or quote never closed) ends the document there.
 export function parseXML(text) {
-  const root = { n: '#root', a: {}, c: [], t: '' }, stack = [root];
-  const re = /<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[([\s\S]*?)(?:\]\]>|$)|<!DOCTYPE(?:[^[>]|\[[\s\S]*?\])*>|<![^>]*>|<\?[\s\S]*?(?:\?>|$)|<\/\s*([^\s>]+)\s*>|<([^\s/>!?]+)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>|([^<]+)|</g;
-  for (const m of String(text).matchAll(re)) {
-    const top = stack.at(-1);
-    if (m[1] != null) top.t += m[1];
-    else if (m[2]) { const i = stack.findLastIndex((x) => x.n === local(m[2])); if (i > 0) stack.length = i; }
-    else if (m[3]) {
-      const e = { n: local(m[3]), a: {}, c: [], t: '' };
-      for (const [, k, , q1, q2, bare] of m[4].matchAll(/([^\s=]+)\s*=\s*("([^"]*)"|'([^']*)'|([^\s"']+))/g)) e.a[local(k)] = decode(q1 ?? q2 ?? bare);
-      top.c.push(e);
-      if (!m[5]) stack.push(e);
-    } else if (m[6]) top.t += decode(m[6]);
+  const s = String(text), n = s.length, root = { n: '#root', a: {}, c: [], t: '' }, stack = [root];
+  const lastQ = { '"': s.lastIndexOf('"'), "'": s.lastIndexOf("'") }; // a quote after these has no partner
+  const to = (x, from) => { const j = s.indexOf(x, from); return j < 0 ? n : j; };
+  for (let i = 0; i < n;) {
+    const top = stack[stack.length - 1];
+    if (s[i] !== '<') { const j = to('<', i); top.t += decode(s.slice(i, j)); i = j; continue; }
+    if (s.startsWith('<!--', i)) { i = to('-->', i + 4) + 3; continue; }
+    if (s.startsWith('<![CDATA[', i)) { const j = to(']]>', i + 9); top.t += s.slice(i + 9, j); i = j + 3; continue; }
+    if (s.startsWith('<?', i)) { i = to('?>', i + 2) + 2; continue; }
+    if (s.startsWith('<!', i)) { // a DOCTYPE, its internal subset in [ ] skipped whole, or another declaration
+      let j = i + 2;
+      while (j < n && s[j] !== '>' && s[j] !== '[') j++;
+      if (s[j] === '[') j = to('>', to(']', j));
+      i = j + 1;
+      continue;
+    }
+    if (s[i + 1] === '/') {
+      const j = to('>', i + 2);
+      if (j === n) break;
+      const body = s.slice(i + 2, j).trim(), name = local(body.slice(0, body.search(/\s|$/)));
+      const at = stack.findLastIndex((x) => x.n === name); // the stack is at most DEPTH deep
+      if (at > 0) stack.length = at;
+      i = j + 1;
+      continue;
+    }
+    let j = i + 1;
+    while (j < n && !space(s[j]) && s[j] !== '/' && s[j] !== '>') j++;
+    if (j === i + 1) { i++; continue; } // a lone <
+    let k = j;
+    while (k < n && s[k] !== '>') {
+      const c = s[k];
+      if (c === '"' || c === "'") k = k < lastQ[c] ? s.indexOf(c, k + 1) + 1 : to('>', k); // an unpaired quote: the tag ends at the next >
+      else k++;
+    }
+    if (k >= n) break;
+    const self = s[k - 1] === '/' && k - 1 >= j, e = { n: local(s.slice(i + 1, j)), a: {}, c: [], t: '' };
+    attrs(s.slice(j, self ? k - 1 : k), e.a);
+    top.c.push(e);
+    if (!self) { if (stack.length <= DEPTH) stack.push(e); else root.deep = true; }
+    i = k + 1;
   }
   return root;
+}
+
+// name="value", name='value' or name=value; a word without = is skipped
+function attrs(s, a) {
+  const n = s.length;
+  for (let i = 0; i < n;) {
+    while (i < n && space(s[i])) i++;
+    const from = i;
+    while (i < n && s[i] !== '=' && !space(s[i])) i++;
+    const k = s.slice(from, i);
+    while (i < n && space(s[i])) i++;
+    if (s[i] !== '=') { if (i === from) i++; continue; }
+    i++;
+    while (i < n && space(s[i])) i++;
+    let v;
+    if (s[i] === '"' || s[i] === "'") { let e = s.indexOf(s[i], i + 1); if (e < 0) e = n; v = s.slice(i + 1, e); i = e + 1; }
+    else { const from = i; while (i < n && !space(s[i])) i++; v = s.slice(from, i); }
+    if (k) a[local(k)] = decode(v);
+  }
 }
 const kid = (e, n) => e?.c.find((x) => x.n === n);
 const kids = (e, n) => e?.c.filter((x) => x.n === n) || [];
@@ -152,6 +205,7 @@ function walk(part, fn) {
   let div = 1;
   const tk = (x) => Math.round((x * T) / div);
   kids(part, 'measure').forEach((m, mi) => {
+    const no = String(m.a.number || mi + 1).slice(0, 8);
     let t = 0, last = 0, end = 0;
     for (const e of m.c) {
       if (e.n === 'attributes') { const v = num(e, 'divisions'); if (v > 0) div = v; fn({ kind: 'attributes', e, mi, t }); }
@@ -160,7 +214,7 @@ function walk(part, fn) {
       else if (e.n === 'note') {
         const chord = !!kid(e, 'chord'), grace = !!kid(e, 'grace'), dur = num(e, 'duration');
         const ty = typed(e), d = grace ? 0 : dur != null ? tk(dur) : ty ? len(ty.base, ty.dots, ty.tup) : 0, at = chord ? last : t;
-        fn({ kind: 'note', e, mi, t: at, d, chord, grace });
+        fn({ kind: 'note', e, mi, no, t: at, d, chord, grace });
         if (!chord) { last = t; t += d; }
       } else fn({ kind: e.n, e, mi, t });
       end = Math.max(end, t);
@@ -201,6 +255,7 @@ export function fromMusicXML(text) {
 function read(text, out, say) {
   const doc = parseXML(text), tw = kid(doc, 'score-timewise'), score = kid(doc, 'score-partwise') || (tw && partwise(tw));
   if (!score) return say('This file is not a MusicXML score.');
+  if (doc.deep) say('Part of the file is nested too deeply and may be read wrong.');
   const clip = (s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 80);
   const credit = (type) => kids(kids(score, 'credit').find((c) => val(c, 'credit-type') === type), 'credit-words').map((w) => w.t).join(' ');
   out.title = clip(val(score, 'work', 'work-title') || val(score, 'movement-title') || credit('title'));
@@ -216,7 +271,11 @@ function read(text, out, say) {
   for (const p of parts) {
     const { tab } = mainStaff(p), all = !mainStaff(p).staff;
     walk(p, ({ kind, e, mi, t }) => {
-      if (kind === 'attributes') for (const sd of kids(e, 'staff-details')) for (const st of kids(sd, 'staff-tuning')) { const step = val(st, 'tuning-step').toUpperCase(); if (step in SEMI) tuning[+st.a.line || 0] = (num(st, 'tuning-octave') + 1) * 12 + SEMI[step] + Math.round(num(st, 'tuning-alter') || 0); }
+      if (kind === 'attributes') for (const sd of kids(e, 'staff-details')) {
+        for (const st of kids(sd, 'staff-tuning')) { const step = val(st, 'tuning-step').toUpperCase(); if (step in SEMI) tuning[+st.a.line || 0] = (num(st, 'tuning-octave') + 1) * 12 + SEMI[step] + Math.round(num(st, 'tuning-alter') || 0); }
+        const c = num(sd, 'capo');
+        if (c != null && out.capo == null) { if (M.capoOf({ capo: c })) out.capo = c; else if (c) say('The capo in the file is out of reach and was left out.'); }
+      }
       if (kind !== 'note' || !(all || tab.has(staffOf(e)))) return;
       const pt = pitchOf(e), s = num(e, 'notations', 'technical', 'string');
       if (pt && s >= 1 && s <= 6) strings.set(`${mi}|${t}|${midiOf(pt)}`, s);
@@ -236,7 +295,7 @@ function read(text, out, say) {
   const meas = [];
   let key = 0, time = null, clefOct = 0, sign = 'G', tro = 0, tempo = null, ending = 0, q = null;
   const fresh = () => ({ items: [], key, time, bar: '', fwd: false, back: false, style: '', end: 0, endStop: false, pos: '', sys: false });
-  walk(part, ({ kind, e, mi, t, d, chord, grace }) => {
+  walk(part, ({ kind, e, mi, no, t, d, chord, grace }) => {
     q ||= fresh();
     if (kind === 'attributes') {
       const k = kids(e, 'key').find((x) => !x.a.number || x.a.number === S), f = num(k, 'fifths');
@@ -270,8 +329,8 @@ function read(text, out, say) {
         if (Math.abs(p.alter) > 2) say('Some accidentals could not be shown and were rounded.');
       }
       const prev = list.findLast((x) => x.vi === vi);
-      if (chord && prev && n && !prev.rest && prev.grace === grace) { prev.notes.push(n); prev.tie ||= tie; return; }
-      list.push({ vi, t, d, grace, rest: !!rest, space: !!rest && e.a['print-object'] === 'no', ty: typed(e), notes: n ? [n] : [], tie, start: slursOf('start'), stop: slursOf('stop') });
+      if (chord && prev && n && !prev.rest && prev.grace === grace) { prev.notes.push(n); prev.ties.push(tie); return; }
+      list.push({ vi, t, d, no, grace, rest: !!rest, space: !!rest && e.a['print-object'] === 'no', ty: typed(e), notes: n ? [n] : [], tie, ties: [tie], start: slursOf('start'), stop: slursOf('stop') });
     } else if (kind === 'barline') {
       const r = kid(e, 'repeat')?.a.direction, en = kid(e, 'ending'), style = val(e, 'bar-style');
       if ((e.a.location || 'right') === 'left') {
@@ -301,6 +360,8 @@ function read(text, out, say) {
     }
   });
   if (!meas.length) return say('No measures were found in this file.');
+  // a token ties all its notes or none: a chord tied on only some notes is struck again whole, which is heard but loses nothing
+  for (const m of meas) for (const it of m.items) if (it.ties.length > 1 && (it.tie = it.ties.every(Boolean)) !== it.ties.some(Boolean)) say(`Measure ${it.no}: a tie on only some notes of a chord was left out, so they are played again.`);
   if (meas.length > 200) { say(`Only the first 200 of ${meas.length} measures were imported.`); meas.length = 200; }
   for (const m of meas) m.time ||= '4/4';
 
@@ -414,10 +475,12 @@ function read(text, out, say) {
 
 const text = (b) => new TextDecoder(b[0] === 0xff && b[1] === 0xfe ? 'utf-16le' : b[0] === 0xfe && b[1] === 0xff ? 'utf-16be' : 'utf-8').decode(b);
 
+export const UNZIPPED = 20e6; // the most an .mxl entry may unpack to; a real score is well under 2 MB
+
 export async function readScore(buf) {
   const b = new Uint8Array(buf);
   if (b[0] !== 0x50 || b[1] !== 0x4b) return text(b);
-  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), files = new Map();
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), files = new Map(), bad = () => new Error('The .mxl file is damaged.');
   let e = b.length - 22;
   while (e > 0 && e > b.length - 65600 && dv.getUint32(e, true) !== 0x06054b50) e--;
   if (e < 0 || dv.getUint32(e, true) !== 0x06054b50) throw new Error('not a zip file');
@@ -427,10 +490,24 @@ export async function readScore(buf) {
     p += 46 + nl + dv.getUint16(p + 30, true) + dv.getUint16(p + 32, true);
   }
   const get = async (name) => {
-    const f = files.get(name), s = f.at + 30 + dv.getUint16(f.at + 26, true) + dv.getUint16(f.at + 28, true), raw = b.subarray(s, s + f.size);
+    const f = files.get(name);
+    if (f.at + 30 > b.length || dv.getUint32(f.at, true) !== 0x04034b50) throw bad();
+    const s = f.at + 30 + dv.getUint16(f.at + 26, true) + dv.getUint16(f.at + 28, true);
+    if (s + f.size > b.length) throw bad();
+    const raw = b.subarray(s, s + f.size);
     if (f.method === 0) return raw;
     if (f.method !== 8) throw new Error('unknown compression');
-    return new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    // unpacked a piece at a time, and given up past UNZIPPED bytes, so a small file can't fill the memory
+    const r = new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader(), parts = [];
+    let got = 0;
+    for (let x; !(x = await r.read()).done;) {
+      got += x.value.length;
+      if (got > UNZIPPED) { r.cancel().catch(() => {}); throw new Error('The score in this .mxl file is too large.'); }
+      parts.push(x.value);
+    }
+    const out = new Uint8Array(got);
+    parts.reduce((at, p) => (out.set(p, at), at + p.length), 0);
+    return out;
   };
   const box = files.has('META-INF/container.xml') ? text(await get('META-INF/container.xml')) : '', path = /full-path\s*=\s*["']([^"']+)/.exec(box)?.[1];
   const main = path && files.has(path) ? path : [...files.keys()].find((k) => !k.startsWith('META-INF') && /\.(xml|musicxml)$/i.test(k));

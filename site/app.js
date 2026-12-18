@@ -449,7 +449,7 @@ $('xmlin').onchange = async (e) => {
   if (!f) return;
   say('');
   let r = null;
-  try { if (f.size < 3e7) r = X.fromMusicXML(await X.readScore(await f.arrayBuffer())); } catch (err) { console.warn('import', err); }
+  try { if (f.size < 8e6) r =X.fromMusicXML(await X.readScore(await f.arrayBuffer())); } catch (err) { console.warn('import', err); }
   if (!r?.lines.length) return say(`${r?.warnings[0] || 'That file could not be opened.'} Choose a MusicXML file: .musicxml, .xml or .mxl.`);
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
   const piece = { kind: 'piece', id, title: r.title || f.name.replace(/\.(musicxml|xml|mxl)$/i, '').slice(0, 80), composer: r.composer, tempo: r.tempo, tuning: r.tuning, size: 0, order: 'start', created: Date.now(), lines: r.lines };

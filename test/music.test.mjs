@@ -477,6 +477,20 @@ test('a time signature that cannot be counted is flagged and read as the one bef
   assert.ok(ms.every((m) => m.len === 3 * Q));
 });
 
+test('a tied note keeps its accidental even when another voice prints a natural at the same instant', () => {
+  assert.deepEqual(midi(lines1([{ v: ['C5:1', 'F#4:1_'] }, { v: ['Fn4:1', 'F4:1'] }])), [60, 54, 53, 54]);
+  // the printed natural still holds for the rest of the measure, in both voices
+  assert.deepEqual(midi(lines1([{ v: ['C5:1', 'F#4:1_'] }, { v: ['Fn4:2 F4:2', 'F4:2 F4:2'] }])), [60, 54, 53, 54, 53, 53]);
+});
+
+test('a key signature out of -7..7 is flagged and the key before it stays', () => {
+  const ms = resolve([{ key: 2, time: '4/4', measures: [{ v: ['C5:1'] }, { v: ['C5:1'], key: 42 }, { v: ['C5:1'], key: -1.5 }, { v: ['C5:1'], key: -7 }] }, { key: -8, measures: [{ v: ['C5:1'] }] }]);
+  assert.deepEqual(ms.map((m) => m.key), [2, 2, 2, -7, -7]);
+  assert.deepEqual(ms.map((m) => m.issues), [[], ['can\'t use the key signature “42”'], ['can\'t use the key signature “-1.5”'], [], ['can\'t use the key signature “-8”']]);
+  assert.deepEqual(resolve([{ key: 99, measures: [{ v: ['F5:1'] }] }])[0].key, 0); // a bad first key leaves C major
+  assert.deepEqual(resolve([{ key: '3', measures: [{ v: ['F5:1'] }] }])[0].issues, []); // not a number at all: ignored, as before
+});
+
 test('corrupt shapes: a string v reads as one voice, odd lines and measures are skipped, ids stay put', () => {
   const ms = resolve([{ measures: [null, { v: 'C5:1' }, 7, { v: ['C5:1'] }] }, null, { measures: 'abc' }, { measures: [{ v: ['D5:1'] }] }]);
   assert.deepEqual(ms.map((m) => m.id), ['0.1', '0.3', '3.0']);
