@@ -78,27 +78,31 @@ function click(at, accent) {
   o.connect(g).connect(clickBus);
   o.start(at);
   o.stop(at + 0.06);
+  return { o, g, end: at + 0.06 };
 }
 
 export class Player {
-  #timer = 0; #raf = 0; #queue = []; #live = new Set();
+  #timer = 0; #raf = 0; #queue = []; #live = new Set(); #clicks = new Set();
   playing = false;
   bpm = 60;
 
   // o: {ms (measures in playing order, see unroll), bpm, shift (capo), loop, count, countEvery, click, voices(vi)->bool, onSlice, onPass, onEnd, onCount}
+  // bpm counts beats of the piece's first meter (m.tempoBeat from resolve, whatever part is played). After a change of
+  // meter the written note values keep their speed (ticks per second stay the same, so 2/4 -> 6/8 keeps the eighth),
+  // and the click follows each measure's own beats; the count-in counts the first played measure's beats.
   start(o) {
     this.stop();
     if (!wake()) return false;
     this.o = o;
     this.bpm = o.bpm;
-    this.beat = o.ms[0].met.beat;
-    const ev = [];
+    this.beat = o.ms[0].tempoBeat || o.ms[0].met.beat;
+    const ev = [], plan = tiePlan(o.ms);
     let at = 0; // measures follow each other, so a repeated one comes again later
-    for (const m of o.ms) {
-      for (const s of m.slices) ev.push({ t: at + s.t, s, m });
+    o.ms.forEach((m, k) => {
+      for (const s of m.slices) ev.push({ t: at + s.t, s, m, plan: plan[k] });
       for (let b = 0; b < m.len - 1; b += m.met.beat) ev.push({ t: at + b, click: true, accent: b === 0 && !m.pickup });
       at += m.len;
-    }
+    });
     ev.sort((a, b) => a.t - b.t);
     this.len = at;
     this.ev = ev;
@@ -123,10 +127,10 @@ export class Player {
   }
 
   setTempo(bpm) {
-    if (this.playing) { // keep the musical position, change the rate
-      const now = this.cursor ?? this.zero, tick = (now - this.zero) * this.#rate();
+    if (this.playing) { // keep the musical position at now, or at the last event already scheduled if that is later; change the rate from there
+      const anchor = Math.max(ctx.currentTime, this.cursor ?? this.zero), tick = (anchor - this.zero) * this.#rate();
       this.bpm = bpm;
-      this.zero = now - tick / this.#rate();
+      this.zero = anchor - tick / this.#rate();
     }
     this.bpm = bpm;
   }
@@ -156,20 +160,21 @@ export class Player {
       this.cursor = at;
       this.i++;
       if (e.click) {
-        if (e.force || o.click()) click(at, e.accent);
+        if (e.force || o.click()) this.#tick(click(at, e.accent));
         if (e.count) this.#queue.push({ at, fn: () => o.onCount?.(e.count) });
         continue;
       }
-      this.#sound(e.s, at);
+      this.#sound(e.s, at, e.plan);
       this.#queue.push({ at, fn: () => o.onSlice?.(e.m, e.s) });
     }
   }
 
-  #sound(s, at) {
-    for (const x of strikes(s, { voices: this.o.voices, shift: this.o.shift, rate: this.#rate() })) this.#keep(pluck(x.midi, at + x.dt, x.secs, x.level, x.fall));
+  #sound(s, at, plan) {
+    for (const x of strikes(s, { voices: this.o.voices, shift: this.o.shift, rate: this.#rate(), plan })) this.#keep(pluck(x.midi, at + x.dt, x.secs, x.level, x.fall));
   }
 
   #keep(src) { if (src) { this.#live.add(src); src.onended = () => this.#live.delete(src); } }
+  #tick(c) { for (const x of this.#clicks) if (x.end < ctx.currentTime) this.#clicks.delete(x); this.#clicks.add(c); }
 
   stop() {
     this.playing = false;
@@ -179,35 +184,64 @@ export class Player {
     this.cursor = null;
     for (const s of this.#live) try { s.stop(ctx.currentTime + 0.05); } catch {}
     this.#live.clear();
+    for (const c of this.#clicks) { try { c.o.stop(ctx.currentTime); } catch {} try { c.g.disconnect(); } catch {} } // clicks already queued ahead
+    this.#clicks.clear();
   }
 }
 
-// What one slice sounds like: [{midi, dt (s), secs, level, fall}]. shift = capo; rate = ticks per second.
-export function strikes(s, { voices, shift = 0, rate }) {
+// What one slice sounds like: [{midi, dt (s), secs, level, fall}]. shift = capo; rate = ticks per second;
+// plan = this measure's entry from tiePlan (else the ties as written, from joinTies).
+export function strikes(s, { voices, shift = 0, rate, plan }) {
   const out = [], done = new Set();
   for (const ev of s.evs) {
     if (voices && !voices(ev.vi)) continue;
     ev.graces.forEach((g, i) => g.notes.forEach((n) => out.push({ midi: n.midi + shift, dt: -0.07 * (ev.graces.length - i), secs: 0.1, level: 0.35, fall: 0.09 })));
     for (const n of ev.notes) {
-      if (done.has(n.midi) || n.heldOver) continue;
+      const ticks = plan?.has(n) ? plan.get(n) : n.heldOver ? 0 : n.ring || n.dur;
+      if (done.has(n.midi) || !ticks) continue;
       done.add(n.midi);
-      const ring = (n.ring || n.dur) / rate;
+      const ring = ticks / rate;
       out.push({ midi: n.midi + shift, dt: 0, secs: n.cut ? ring : Math.max(0.25, ring), level: (ev.vi ? 0.5 : 0.62) * (n.slurred ? 0.4 : 1), fall: n.cut ? 0.012 : 0.09 });
     }
   }
   return out;
 }
 
-// Ties: the second note is held, not struck again; the first one rings through both.
+// Ties: the second note is held, not struck again; the first one rings through both. tieFrom: the measure the tie comes from.
 export function joinTies(measures) {
   const open = new Map();
   for (const m of measures) for (const s of m.slices) for (const ev of s.evs) for (const n of ev.notes) {
-    n.ring = n.dur; n.heldOver = false;
+    n.ring = n.dur; n.heldOver = false; n.tieFrom = null;
     const k = ev.vi + ':' + n.midi, head = open.get(k), t = m.at + ev.t;
-    if (head && Math.abs(head.end - t) < 3) { n.heldOver = true; head.n.ring += n.dur; if (ev.tie) head.end = t + ev.ticks; else open.delete(k); }
-    else if (ev.tie) open.set(k, { n, end: t + ev.ticks });
+    if (head && Math.abs(head.end - t) < 3) { n.heldOver = true; n.tieFrom = head.id; head.n.ring += n.dur; if (ev.tie) Object.assign(head, { end: t + ev.ticks, id: m.id }); else open.delete(k); }
+    else if (ev.tie) open.set(k, { n, end: t + ev.ticks, id: m.id });
   }
   return measures;
+}
+
+// Held over from a tie that starts inside ms? Stepping through a section that starts on the second half of a tie strikes it.
+export const held = (n, ms) => !!n.heldOver && ms.some((m) => m.id === n.tieFrom);
+
+// The ties in the order the measures are played (a section, or the whole piece unrolled): for each played measure a Map
+// note -> ticks it rings, 0 when it is held over and not struck. A section that starts on the second half of a tie
+// strikes it; a tie into a 1st ending holds into the 2nd ending too, and one back to the repeat start holds there.
+export function tiePlan(order) {
+  const open = new Map(), out = [];
+  let at = 0;
+  for (const m of order) {
+    const plan = new Map();
+    for (const s of m.slices) for (const ev of s.evs) for (const n of ev.notes) {
+      const k = ev.vi + ':' + n.midi, head = open.get(k), t = at + ev.t;
+      if (head && Math.abs(head.end - t) < 3) { plan.set(n, 0); head.x.ring += n.dur; if (ev.tie) head.end = t + ev.ticks; else open.delete(k); continue; }
+      const x = { n, ring: n.dur };
+      plan.set(n, x);
+      if (ev.tie) open.set(k, { x, end: t + ev.ticks }); else open.delete(k);
+    }
+    out.push(plan);
+    at += m.len;
+  }
+  for (const plan of out) for (const [n, x] of plan) if (x) plan.set(n, n.cut ? Math.min(x.ring, n.ring) : x.ring); // a slur stops it early
+  return out;
 }
 
 // Slurs (^): the next note in that voice is sounded by the left hand, so it is softer and stops the one before. Run after joinTies.

@@ -382,7 +382,7 @@ test('fingering: random two-voice music never crosses fingers or lays a finger o
 
 test('a slurred pair stays on one string', () => {
   // without the slur, the leap would ring across strings
-  assert.deepEqual(slices(tabbed(['E5:4 A5:4 r:2'])).map(shape), ['2/5', '1/5']);
+  assert.equal(new Set(allNotes(tabbed(['E5:4 A5:4 r:2'])).map((n) => n.str)).size, 2);
   assert.deepEqual(slices(tabbed(['E5:4^ A5:4 r:2'])).map(shape), ['1/0', '1/5']);
   assert.deepEqual(slices(tabbed(['G4:4^ C5:4 r:2'])).map(shape), ['3/0', '3/5']);
   // pull-offs to an open string, and a slur over a held bass

@@ -184,3 +184,8 @@ test('a pickup before a start repeat joins the first section', () => {
   const r = fromMusicXML(readFileSync(fixture('dance-two-parts.musicxml'), 'utf8'));
   assert.deepEqual(M.sections(M.assignTab(M.resolve(r.lines))).map((s) => s.name), ['Pickup to 3', 'Measures 4–6']);
 });
+
+test('the second half of a measure split by a repeat is exported uncounted, with its own number', () => {
+  const xml = toMusicXML({ title: 'Split', tuning: 'std', lines: [{ key: 0, time: '3/4', measures: [{ v: ['C5:2.'] }, { v: ['C5:2'], bar: ':|' }, { v: ['C5:4'] }, { v: ['C5:2.'] }] }] });
+  assert.deepEqual([...xml.matchAll(/<measure number="([^"]+)"( implicit="yes")?/g)].map((m) => m[1] + (m[2] ? '*' : '')), ['1', '2', '2X*', '3']);
+});

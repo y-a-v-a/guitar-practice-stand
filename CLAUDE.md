@@ -30,17 +30,19 @@ No framework, plain ES modules in `site/`:
 - `music.js`: token text to events, accidentals, meter checks, string and finger choice (beam search), practice sections, repeat order (`unroll`). Pure, no DOM.
 - `prompts.js`: everything Claude is asked. Tune the reading here.
 - `scan.js`: straightens the photo, finds staves, cuts and cleans one strip per line.
-- `score.js`: notation (VexFlow) with tab, fretboard, rosette.
-- `audio.js`: Karplus-Strong string and the loop scheduler. Ties and slurs are marked in pure passes (`joinTies`, `markSlurs`); `strikes` says what a slice sounds like.
+- `score.js`: notation (VexFlow) with tab, fretboard, rosette. A measure VexFlow can't draw becomes a plain placeholder; the rest still renders.
+- `audio.js`: Karplus-Strong string and the loop scheduler. Ties and slurs are marked in pure passes (`joinTies`, `markSlurs`); `strikes` says what a slice sounds like. The Player re-reads ties in playing order (`tiePlan`), so a section starting on the second half of a tie strikes it and a tie into a 1st ending holds into the 2nd; `held(n, ms)` says the same for stepping note by note. Tempo counts beats of the piece's first meter (`m.tempoBeat`); after a meter change note values keep their speed and the click follows each measure's beats.
 - `musicxml.js`: MusicXML export (`toMusicXML`) and import (`fromMusicXML`, `readScore` for `.mxl`). Pure, its own small XML reader. Pitch is written in a G clef with octave change -1, so `<pitch>` is a token's octave minus one; import also takes a plain treble clef with `<transpose><octave-change>-1`. Import adds an accidental wherever `music.js` would otherwise resolve a different pitch, and takes string numbers from a tab staff or part.
 - `app.js`: storage, routing, views.
 - `vexflow.js`: vendored, vexflow 4.2.5 `build/cjs/vexflow-bravura.js`. Don't edit.
 
 ### Token text
 
-The source of truth for a measure is one string per voice, for example `E5:8 C5+G4:4. r:8 F#4@3=2:16t`. Pitch is as written (guitar sounds an octave lower), then `:length`. `@` string, `=` finger, `!` right hand, `_` tie, `^` slur, `~` grace, `s` invisible rest. Claude reports only printed accidentals; `music.js` applies the key and carries them. Tab is never read by Claude, always computed, so pitch and fret can't disagree. A `^` note leads into a left-hand slur: the next note in that voice sounds softer and stops the one before.
+The source of truth for a measure is one string per voice, for example `E5:8 C5+G4:4. r:8 F#4@3=2:16t`. Pitch is as written (guitar sounds an octave lower), then `:length`. `@` string, `=` finger, `!` right hand, `_` tie, `^` slur, `~` grace, `s` invisible rest. Claude reports only printed accidentals; `music.js` applies the key and carries them. Tab is never read by Claude, always computed, so pitch and fret can't disagree. A `^` note leads into a left-hand slur: the next note in that voice sounds softer and stops the one before, and the tab keeps the pair on one string. A tie carries an accidental over the barline for that voice's tied note only.
 
-Measures may carry `bar` (`|:`, `:|`, `:|:`, `|:|`, `||`, `|]`) and `end` (1 or 2). Only the whole-piece run plays repeats twice; sections and joins play as written. The Player times measures one after another, so a list from `unroll` plays in order while slices stay shared with the drawn score.
+Fingers come from a second small beam: they never cross, a barre sets the position to its fret, only the index lies across strings (a ring finger over two neighbouring strings as a last resort), held notes out of reach are let go. Notes that can't be placed, and printed `@`/`=` marks that don't fit, are flagged on the measure (`issues`, added by `assignTab`).
+
+Measures may carry `bar` (`|:`, `:|`, `:|:`, `|:|`, `||`, `|]`) and `end` (1 or 2). Two neighbouring partial measures around a repeat or double bar that add up to the meter are one printed measure: neither is flagged and both get its number (`no`; `split` 1 or 2), ids stay `li.mi`. Whole measures are always checked. An unusable time signature (`0/4`, `99/1`) is flagged and the one before is kept. Only the whole-piece run plays repeats twice; sections and joins play as written. The Player times measures one after another, so a list from `unroll` plays in order while slices stay shared with the drawn score.
 
 ### Data
 
@@ -56,9 +58,9 @@ Per viewer, in `data/users/<id>/`: `piece-<id>` (lines, measures, settings, coac
 
 1. **Reading accuracy on real photos.** Only a generated score image and canned readings were tested. This is the biggest risk. First job: collect a few real photos with known-correct token text in `test/fixtures/`, then measure before changing the prompt.
 2. Saving, photo upload and the camera button inside the live artifact on a phone.
-3. Fingering on dense polyphonic pieces. Only simple textures were tried.
+3. Fingering on dense polyphonic pieces. Only simple textures, chord charts and random two-voice music were tried.
 4. MusicXML download inside the artifact frame (a sandboxed frame may drop it; Copy MusicXML then shows the text to copy by hand), and picking a `.musicxml` file on a phone (the file input drops `accept` on touch screens, since iOS greys out types it doesn't know). Import was tested only on hand-written files shaped like MuseScore exports.
 
 Capo: the score is read as written, tab frets count from the capo, fewer frets are left above it (`FRETS - capo`), and playback sounds `capo` semitones higher.
 
-Known gaps: no D.C./D.S./coda, tab doesn't keep a slur on one string, the capo isn't read from the photo or exported. MusicXML import keeps one part, one staff, four voices and 200 measures; it drops dynamics, articulations, lyrics, chord symbols, third endings and tuplets other than 3, 5, 6 and 7, and takes slurs over more than seven notes as phrasing. Lengths without a token become tied notes.
+Known gaps: no D.C./D.S./coda, the capo isn't read from the photo or exported, stepping note by note reads ties as written (a tie into a 2nd ending is struck there). MusicXML import keeps one part, one staff, four voices and 200 measures; it drops dynamics, articulations, lyrics, chord symbols, third endings and tuplets other than 3, 5, 6 and 7, and takes slurs over more than seven notes as phrasing. Lengths without a token become tied notes.

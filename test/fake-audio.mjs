@@ -34,8 +34,8 @@ export function installFakeAudio() {
     createOscillator() {
       const o = new Node(this);
       o.frequency = new Param();
-      o.start = (t) => { clock.clicks.push({ at: t, accent: o.frequency.value > 1500 }); };
-      o.stop = () => {};
+      o.start = (t) => { o.rec = { at: t, accent: o.frequency.value > 1500 }; clock.clicks.push(o.rec); };
+      o.stop = (t) => { if (o.rec) o.rec.stopAt = Math.min(o.rec.stopAt ?? Infinity, t); };
       return o;
     }
   }
