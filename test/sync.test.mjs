@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { useBrowser, docsOf, waitDocs, openExample, bar, PHOTO } from './browser.mjs';
+import { canon } from '../site/progress.js';
 
 const env = useBrowser();
 const P = () => { window.P = () => [...(window.docs?.values() || [])].find((d) => d.kind === 'piece' && d.id !== 'example'); };
@@ -258,5 +259,201 @@ test('without a host, a full browser storage is said, and the message goes once 
   await page.click('#back');
   assert.equal(await page.innerText('#saved'), 'Progress is kept in this browser only.');
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('stand.docs'))['piece-example'].tempo), 72);
+  assert.deepEqual(env.errors, []);
+});
+
+/* ---------- measures that move, and the progress merge ---------- */
+
+const at = (s, t) => ({ s, at: t });
+const OLD = { kind: 'prog', id: 'two', m: { '0.0': at(5, 10), '0.1': at(3, 20), '0.2': at(1, 30) }, j: {}, last: 30 };
+const measure = (page, li, mi) => page.locator('.ln').nth(li).locator('.mhit').nth(mi).dispatchEvent('click');
+
+test('a measure added or deleted is not undone by an old copy of the progress that arrives later', async () => {
+  const page = await env.open('/?mock#check-two', { seed: [['piece-two', TWO], ['prog-two', OLD]] });
+  await page.waitForSelector('.ln .sheet svg');
+  await measure(page, 0, 0);
+  await page.waitForSelector('#edit #v0');
+  await page.click('#edit button:text-is("Add measure after")');
+  await page.evaluate((d) => window.remote.set('prog-two', d), OLD); // a snapshot from before the move, or the other device saving it back
+  await waitDocs(page, (d) => '0.3' in d['prog-two'].m);
+  await page.evaluate((d) => window.remote.set('prog-two', { ...d, m: { ...d.m, '0.0': { s: 5, at: 40 } }, last: 40 }), OLD); // and again, after it landed
+  await page.waitForTimeout(900);
+  let m = (await docsOf(page))['prog-two'].m;
+  assert.deepEqual(Object.keys(m).sort(), ['0.0', '0.2', '0.3']);
+  assert.deepEqual([m['0.0'].s, m['0.2'].s, m['0.3'].s], [5, 3, 1], 'the new measure has no progress, the moved ones keep theirs');
+
+  await measure(page, 0, 2);
+  await page.click('#edit button:text-is("Delete measure")');
+  await page.evaluate((d) => window.remote.set('prog-two', d), OLD);
+  await waitDocs(page, (d) => !('0.3' in d['prog-two'].m));
+  await page.waitForTimeout(900);
+  m = (await docsOf(page))['prog-two'].m;
+  assert.deepEqual(Object.keys(m).sort(), ['0.0', '0.2'], 'the deleted measure does not come back');
+  assert.equal(m['0.2'].s, 1);
+  assert.deepEqual(env.errors, []);
+});
+
+test('a mark made after a reset from a device whose clock is ahead is kept', async () => {
+  const later = Date.now() + 60000; // the other device reset the progress a minute "from now"
+  const page = await env.open('/?mock#piece-two', { seed: [['piece-two', TWO], progSeed('two', {}, { reset: later, last: later })] });
+  await page.click('.mid button');
+  await bar(page, 'I know how it goes');
+  await waitDocs(page, (d) => d['prog-two'].m['0.0']?.s === 1);
+  await page.evaluate(() => window.remote.set('other', { kind: 'other' })); // its own write comes back in a snapshot and is merged
+  await page.waitForTimeout(900);
+  const g = (await docsOf(page))['prog-two'];
+  assert.equal(g.m['0.0']?.s, 1);
+  assert.ok(g.m['0.0'].at > later && g.last > later);
+  assert.deepEqual(env.errors, []);
+});
+
+/* ---------- tombstones ---------- */
+
+const GONE = (ids) => ['gone', { kind: 'gone', id: 'gone', ids }];
+
+test('a journaled edit of a piece deleted on another device does not bring it back; a piece never written does come back', async () => {
+  const journal = { uid: 'u1', docs: { 'piece-two': { ...TWO, title: 'Edited on the phone', rev: 100 }, 'prog-two': { kind: 'prog', id: 'two', m: { '0.0': at(1, 50) }, j: {}, last: 50 }, 'piece-nw': { ...TWO, id: 'nw', title: 'Never written', rev: 100 } }, fresh: ['nw'] };
+  for (const seed of [[GONE({ two: Date.now() })], []]) { // with the tombstone, and deleted by a device that wrote none
+    const page = await env.open('/?mock', { seed, init: `localStorage.setItem('stand.journal', ${JSON.stringify(JSON.stringify(journal))})` });
+    await page.waitForSelector('.piece:has-text("Never written")');
+    await page.waitForFunction(() => !JSON.parse(localStorage.getItem('stand.journal')));
+    const d = await docsOf(page);
+    assert.ok(!d['piece-two'] && !d['prog-two'], JSON.stringify(seed));
+    assert.equal(d['piece-nw'].title, 'Never written');
+    assert.equal(await page.locator('.piece:has-text("Edited on the phone")').count(), 0);
+    assert.deepEqual(env.errors, []);
+  }
+});
+
+test('a piece deleted on another device goes, even with a change waiting to be saved or a line being read', async () => {
+  const page = await env.open('/?mock#piece-two', { seed: [['piece-two', TWO]] });
+  await page.waitForSelector('#s-tempo');
+  await setField(page, '#s-tempo', '77'); // waits for the debounce
+  await page.evaluate((g) => { window.remote.delete('piece-two'); window.remote.set('gone', g); }, GONE({ two: Date.now() })[1]);
+  await page.waitForSelector('#home:not([hidden])');
+  assert.match(await page.innerText('#saved'), /deleted on another device/);
+  await page.waitForTimeout(1200);
+  assert.ok(!('piece-two' in await docsOf(page)), 'the waiting change did not bring it back');
+
+  // a piece whose lines are being read
+  const p2 = await env.open('/?mock', { init: P });
+  await p2.evaluate(() => { window.readDelay = 1500; });
+  await p2.waitForSelector('#list .piece');
+  await p2.setInputFiles('#pick', PHOTO);
+  await p2.waitForSelector('.band');
+  await p2.click('button.go');
+  await p2.waitForSelector('.ln:has-text("Reading this line")');
+  await p2.waitForFunction(() => window.P());
+  const id = await p2.evaluate(() => window.P().id), sent = await p2.evaluate(() => window.calls.length);
+  await p2.evaluate(([id, g]) => { window.remote.set('gone', { ...g, ids: { [id]: Date.now() } }); window.remote.delete('piece-' + id); }, [id, GONE({})[1]]);
+  await p2.waitForSelector('#home:not([hidden])');
+  assert.match(await p2.innerText('#saved'), /deleted on another device/);
+  await p2.waitForTimeout(2500);
+  assert.equal(await p2.evaluate(() => window.calls.length), sent, 'no more lines were sent');
+  assert.ok(!(('piece-' + id) in await docsOf(p2)));
+  assert.deepEqual(env.errors, []);
+});
+
+test('deleting writes a tombstone: a late write of the piece from another device is ignored and removed, also after a reload', async () => {
+  const page = await env.open('/?mock&persist#piece-two', { seed: [['piece-two', TWO], progSeed('two', { '0.0': at(2, 5) })] });
+  const del = page.locator('#main button', { hasText: /^Delete/ });
+  await del.click();
+  await del.click();
+  await page.waitForSelector('#home:not([hidden])');
+  await waitDocs(page, (d) => d.gone?.ids.two && !d['piece-two'] && !d['prog-two']);
+  await page.evaluate((d) => window.remote.set('piece-two', d), TWO); // the other device's save, written before it heard
+  await waitDocs(page, (d) => !d['piece-two']);
+  assert.equal(await page.locator('.piece:has-text("Two devices")').count(), 0);
+  await page.reload();
+  await page.waitForSelector('.piece:has-text("Romance")');
+  await page.evaluate((d) => window.remote.set('piece-two', d), TWO);
+  await waitDocs(page, (d) => !d['piece-two']);
+  assert.equal(await page.locator('.piece:has-text("Two devices")').count(), 0);
+  assert.deepEqual(env.errors, []);
+});
+
+test('a deleted piece restored from a backup comes back under a new id, and stays after a reload', async () => {
+  const page = await env.open('/?mock&persist', { seed: [GONE({ two: Date.now() })] });
+  await page.waitForSelector('.piece:has-text("Romance")');
+  await page.click('button:text-is("Restore from a backup")');
+  const file = JSON.stringify({ app: 'guitar-practice-stand', version: 1, made: '2026-12-18T10:00:00.000Z', pieces: [TWO], progs: [{ kind: 'prog', id: 'two', m: { '0.0': at(2, 5) }, j: {} }] });
+  await page.setInputFiles('#bakin', { name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(file) });
+  await page.click('#keepbox button:text-is("Add it")');
+  await waitDocs(page, (d) => Object.values(d).some((x) => x.kind === 'prog' && x.m['0.0']));
+  const d = await docsOf(page), p = Object.values(d).find((x) => x.title === 'Two devices');
+  assert.ok(p.id !== 'two' && !d['piece-two']);
+  assert.equal(d['prog-' + p.id].m['0.0'].s, 2);
+  await page.reload();
+  await page.waitForSelector('.piece:has-text("Two devices")');
+  assert.deepEqual(env.errors, []);
+});
+
+/* ---------- the journal can't be written ---------- */
+
+test('when the journal can\'t be kept in this browser, that is said', async () => {
+  const page = await env.open('/?mock', { clock: Date.now() });
+  await openExample(page);
+  await page.evaluate(() => { window.saveDelay = 60000; const real = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === 'stand.journal') throw new DOMException('full', 'QuotaExceededError'); return real.call(this, k, v); }; });
+  await page.click('#back');
+  await setField(page, '#s-tempo', '75');
+  await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); document.dispatchEvent(new Event('visibilitychange', { bubbles: true })); });
+  assert.match(await page.innerText('#saved'), /storage is full or blocked, so a change made just now may be lost/);
+  assert.deepEqual(env.errors, []);
+});
+
+/* ---------- two devices at once: writes settle ---------- */
+
+test('two devices editing at once end with the same documents, and stop writing after a couple of rounds', async () => {
+  const LONG = { ...TWO, lines: [TWO.lines[0], { state: 'done', key: 0, measures: [{ v: ['C5:1'] }, { v: ['D5:1'], bar: '|]' }] }] };
+  const THREE = { ...TWO, id: 'three', title: 'Three' };
+  const seed = [['piece-two', LONG], ['piece-three', THREE], progSeed('two', { '0.0': at(5, 10), '0.1': at(3, 20), '0.2': at(1, 30), '0.3': at(1, 30) }, { last: 30 })];
+  const open = async (path) => {
+    const ctx = await env.browser.newContext({ viewport: { width: 390, height: 760 } }), page = await ctx.newPage();
+    page.setDefaultTimeout(15000);
+    page.on('pageerror', (e) => env.errors.push(String(e)));
+    await page.addInitScript((s) => { window.mockSeed = s; }, seed);
+    await page.goto(env.base + path);
+    return page;
+  };
+  env.errors = [];
+  const [a, b] = [await open('/?mock#check-two'), await open('/?mock#piece-two')];
+  try {
+    // the Mac adds a measure in line 1, the phone practices line 2 and deletes another piece
+    await a.waitForSelector('.ln .sheet svg');
+    await measure(a, 0, 0);
+    await a.waitForSelector('#edit #v0');
+    await a.click('#edit button:text-is("Add measure after")');
+    await b.click('.task:has-text("Start measure 5")');
+    await b.click('#bar button:has-text("I know how it goes")');
+    await b.evaluate(() => { location.hash = 'piece-three'; });
+    const del = b.locator('#main button', { hasText: /^Delete/ });
+    await del.click();
+    await del.click();
+    await b.waitForSelector('#home:not([hidden])');
+    await a.waitForTimeout(800); // both debounces are done
+    // pass each page's writes to the other one, round by round, until neither writes any more
+    const rounds = [];
+    for (let quiet = 0; quiet < 3 && rounds.length < 20;) {
+      let n = 0;
+      for (const [from, to] of [[a, b], [b, a]]) {
+        const w = await from.evaluate(() => window.writes.splice(0));
+        for (const x of w) await to.evaluate(([id, d]) => (d ? window.remote.set(id, d) : window.remote.delete(id)), x);
+        n += w.length;
+      }
+      rounds.push(n);
+      quiet = n ? 0 : quiet + 1;
+      await a.waitForTimeout(800);
+    }
+    if (process.env.ROUNDS) console.log('rounds', rounds);
+    assert.ok(rounds.length < 20, 'writes settle: ' + rounds);
+    assert.ok(rounds.slice(1).reduce((x, y) => x + y, 0) <= 3, 'at most a few writes back after the edits: ' + rounds);
+    const [da, db] = [await docsOf(a), await docsOf(b)];
+    for (const k of ['piece-two', 'prog-two', 'gone']) assert.equal(canon({ ...da[k], rev: 0 }), canon({ ...db[k], rev: 0 }), k);
+    assert.ok(!da['piece-three'] && !db['piece-three'] && da.gone.ids.three);
+    const m = da['prog-two'].m;
+    assert.deepEqual(Object.keys(m).sort(), ['0.0', '0.2', '0.3', '0.4', '1.0']);
+    assert.deepEqual(['0.0', '0.2', '0.3', '0.4', '1.0'].map((k) => m[k].s), [5, 3, 1, 1, 1]);
+    assert.equal(da['piece-two'].lines[0].measures.length, 5);
+  } finally { await a.context().close(); await b.context().close(); }
   assert.deepEqual(env.errors, []);
 });

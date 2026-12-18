@@ -9,6 +9,7 @@
 //   window.saveDelay = ms                                  each storage write takes this long before it lands (a slow network)
 //   window.shuffle = true                                  every other snapshot hands out each document with its keys in reverse order
 //   window.remote.set(docId, doc), .delete(docId)          another device writes or deletes a document
+//   window.writes                                          every write and delete the page made: [docId, doc or null], in order
 //   /?mock&assets                                          an assets capability that keeps uploads in memory (window.assets)
 //   window.uploadFail = n                                  with &assets, the next n uploads throw {code: 'unavailable'} (Infinity: all)
 //   window.mockSeed = [[docId, doc], ...]                  set before the page loads (addInitScript): storage starts with these docs
@@ -28,8 +29,8 @@
   const collection = () => ({
     onSnapshot(f) { subs.push(f); setTimeout(() => f(snap()), 60); return () => {}; },
     doc: (id) => ({
-      set: async (d) => { failSave(); d = copy(d); if (window.saveDelay) await wait(window.saveDelay); docs.set(id, d); keep(); fire(); },
-      delete: async () => { failSave(); docs.delete(id); keep(); fire(); },
+      set: async (d) => { failSave(); d = copy(d); if (window.saveDelay) await wait(window.saveDelay); docs.set(id, d); window.writes.push([id, copy(d)]); keep(); fire(); },
+      delete: async () => { failSave(); docs.delete(id); window.writes.push([id, null]); keep(); fire(); },
     }),
   });
   window.remote = { set: (id, d) => { docs.set(id, copy(d)); keep(); fire(); }, delete: (id) => { docs.delete(id); keep(); fire(); } };
@@ -46,6 +47,7 @@
   ];
   let n = 0;
   window.docs = docs;
+  window.writes = [];
   window.calls = [];
   const aborted = (signal) => new Promise((_, no) => signal?.addEventListener('abort', () => no({ code: 'cancelled' })));
   const sample = async (prompt, o) => {

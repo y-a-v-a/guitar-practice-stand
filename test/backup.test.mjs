@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { tidyPiece, tidyProg, readBackup, makeBackup, tidy } from '../site/backup.js';
+import { tidyPiece, tidyProg, readBackup, makeBackup, tidy, blobSrc } from '../site/backup.js';
 import { useBrowser, docsOf, waitDocs } from './browser.mjs';
 
 const FIXTURE = JSON.parse(readFileSync(new URL('./fixtures/saved-v1.json', import.meta.url)));
@@ -38,7 +38,7 @@ test('unknown fields are dropped, strings clipped, sizes capped, bad values repl
   const long = 'C5:4 '.repeat(400);
   const p = tidyPiece({
     kind: 'piece', id: 'abc1', title: '<b>' + 'x'.repeat(200), composer: 42, tempo: 9999, tuning: 'toString', size: 3, order: 'random', created: 'yesterday', capo: 12, evil: { a: 1 },
-    lines: [...Array(300)].map(() => ({ state: 'weird', key: 99, time: '7/3', asset: '../../etc', page: -1, w: 'x', extra: 1, measures: [...Array(50)].map(() => ({ v: [...Array(9)].map(() => long), bar: '<script>', end: 3, pos: 'CV'.repeat(20), unsure: 'yes', z: 1 })), r0: { key: 'a', measures: [{ v: ['C5:4'], pos: 'II', unsure: true }], pv: 7 } })),
+    lines: [...Array(300)].map(() => ({ state: 'weird', key: 99, time: '7/3', asset: '../../etc', page: -1, w: 'x', extra: 1, measures: [...Array(80)].map(() => ({ v: [...Array(9)].map(() => long), bar: '<script>', end: 3, pos: 'CV'.repeat(20), unsure: 'yes', z: 1 })), r0: { key: 'a', measures: [{ v: ['C5:4'], pos: 'II', unsure: true }], pv: 7 } })),
     notes: { '0.0-0.1': [{ q: 'Why?', a: 'Because.', x: 1 }, 'junk', { q: '', a: 'no question' }], 'constructor': [{ q: 'a', a: 'b' }], '__proto__': [{ q: 'a', a: 'b' }] },
   });
   assert.equal(p.title.length, 80);
@@ -49,7 +49,8 @@ test('unknown fields are dropped, strings clipped, sizes capped, bad values repl
   const l = p.lines[0];
   assert.deepEqual(Object.keys(l).sort(), ['key', 'measures', 'r0', 'state']);
   assert.deepEqual([l.state, l.key, l.time, l.asset], ['done', 0, undefined, undefined]);
-  assert.equal(l.measures.length, 20);
+  assert.equal(l.measures.length, 64, 'a stored line may be longer than a reading after "Add measure after"');
+  assert.equal(tidy({ measures: [...Array(80)].map(() => ({ v: ['C5:1'] })) }).measures.length, 20, 'a reading is not');
   assert.equal(l.measures[0].v.length, 4);
   assert.ok(l.measures[0].v[0].length <= 900, 'clipped to 900');
   assert.deepEqual(Object.keys(l.measures[0]).sort(), ['pos', 'v']);
@@ -57,6 +58,27 @@ test('unknown fields are dropped, strings clipped, sizes capped, bad values repl
   assert.deepEqual(l.r0, { key: 0, measures: [{ v: ['C5:4'] }] });
   assert.deepEqual(p.notes, { '0.0-0.1': [{ q: 'Why?', a: 'Because.' }] });
   assert.equal(Object.getPrototypeOf(p.notes), Object.prototype);
+});
+
+test('a stored line of up to 64 measures comes through whole', () => {
+  const long = { ...FX, lines: [{ ...FX.lines[0], measures: [...Array(30)].map((_, i) => ({ v: [`C5:2 D5:${i % 2 ? 2 : 4}`] })) }] };
+  assert.deepEqual(tidyPiece(long).lines[0].measures, long.lines[0].measures);
+});
+
+test('asset ids: any opaque id is kept, path tricks and control characters are not', () => {
+  const asset = (a) => tidyPiece({ ...FX, lines: [{ ...FX.lines[0], asset: a }] }).lines[0].asset;
+  for (const a of ['a0', 'f_3b9c-11.jpg', 'u1/strips/7', 'k:2~x', 'x'.repeat(300), 'é', '..a', 'a..b']) assert.equal(asset(a), a, a);
+  for (const a of ['', 'x'.repeat(301), '../x', 'a/../b', './x', '/etc/passwd', '\\x', 'a b', 'a\nb', 'a\u0000', 7, null]) assert.equal(asset(a), undefined, String(a));
+  assert.equal(blobSrc('a0'), '/_blob/a0');
+  assert.equal(blobSrc('u1/strips/7'), '/_blob/u1/strips/7');
+  assert.equal(blobSrc('a?b#c'), '/_blob/a%3Fb%23c', 'a query or fragment can\'t cut the id short');
+  assert.equal(blobSrc('../x'), '');
+});
+
+test('layout epochs and join times survive a backup; anything else in them is dropped', () => {
+  const g = tidyProg({ kind: 'prog', m: {}, j: { '0.1': 1 }, ja: { '0.1': 5, '0.x': 3, '0.2': 'x' }, lay: { 0: 9, a: 1, 2: 'x', '1': 4 } }, 'p');
+  assert.deepEqual([g.ja, g.lay], [{ '0.1': 5 }, { 0: 9, 1: 4 }]);
+  assert.deepEqual(Object.keys(tidyProg({ m: {}, j: {}, ja: {}, lay: {} }, 'p')).sort(), ['id', 'j', 'kind', 'm']);
 });
 
 test('pieces that cannot be used are left out: wrong kind, bad id, the example, no lines', () => {
@@ -235,5 +257,41 @@ test('the backup and restore panels fit at 320 px', async () => {
   await restoreFile(page, file([FX], [FXP]));
   await page.waitForSelector('#keepbox button:text-is("Replace the ones already here")');
   await fits();
+  assert.deepEqual(env.errors, []);
+});
+
+test('copies are numbered: a second "Add as copies" gives "(copy 2)"', async () => {
+  const page = await env.open('/?mock', { seed: [['piece-fx1', FX], ['prog-fx1', FXP]] });
+  await page.waitForSelector('.piece:has-text("Fixture waltz")');
+  for (const n of [2, 3]) {
+    await restoreFile(page, file([FX], [FXP]));
+    await page.click('#keepbox button:text-is("Add as copies")');
+    await waitDocs(page, (d, n) => Object.values(d).filter((x) => x.kind === 'piece').length === n, n);
+  }
+  const titles = (await pieceDocs(page)).map((p) => p.title).sort();
+  assert.deepEqual(titles, ['Fixture waltz', 'Fixture waltz (copy 2)', 'Fixture waltz (copy)']);
+  assert.deepEqual(env.errors, []);
+});
+
+test('Replace after a reset here: the backup\'s progress counts; a line whose measures changed takes the backup\'s', async () => {
+  const reset = 1766500000000; // after every mark in the backup
+  const mine = { ...FX, lines: [{ ...FX.lines[0], measures: [...FX.lines[0].measures, { v: ['D5:2.'] }] }, FX.lines[1]] };
+  const myProg = { kind: 'prog', id: 'fx1', m: { '0.5': { s: 2, at: reset + 10 }, '1.0': { s: 1, at: reset + 20 } }, j: {}, reset, last: reset + 20 };
+  const page = await env.open('/?mock', { seed: [['piece-fx1', mine], ['prog-fx1', myProg]] });
+  await page.waitForSelector('.piece:has-text("Fixture waltz")');
+  await restoreFile(page, file([FX], [{ ...FXP, m: { ...FXP.m, '1.1': { s: 3, at: 5 } } }]));
+  await page.waitForSelector('#keepbox p:has-text("also from before a reset here")');
+  await page.click('#keepbox button:text-is("Replace the ones already here")');
+  await waitDocs(page, (d) => d['piece-fx1'].lines[0].measures.length === 5 && d['prog-fx1'].m['0.0']);
+  const g = (await docsOf(page))['prog-fx1'];
+  assert.deepEqual(Object.keys(g.m).sort(), ['0.0', '0.1', '0.2', '0.3', '0.4', '1.0', '1.1'], 'line 1 is the backup\'s, line 2 has both');
+  assert.deepEqual([g.m['0.0'].s, g.m['0.3'].s, g.m['1.0'].s, g.m['1.1'].s], [5, 4, 1, 3]);
+  assert.ok(Object.values(g.m).every((v) => v.at > reset));
+  assert.equal(g.reset, reset);
+  assert.deepEqual(g.jp, { '0.3': 80 });
+  // the merge with the stored copy keeps them
+  await page.evaluate(() => window.remote.set('other', { kind: 'other' }));
+  await page.waitForTimeout(700);
+  assert.equal(Object.keys((await docsOf(page))['prog-fx1'].m).length, 7);
   assert.deepEqual(env.errors, []);
 });

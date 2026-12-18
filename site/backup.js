@@ -3,6 +3,11 @@
 import { TUNINGS } from './music.js';
 
 export const APP = 'guitar-practice-stand';
+// Asset ids are the host's and opaque: any 1-300 characters without control characters or spaces, and nothing that would step out
+// of /_blob/ in a URL (a leading slash or backslash, a "." or ".." segment).
+export const assetOk = (a) => typeof a === 'string' && a.length >= 1 && a.length <= 300 && !/[\s\x00-\x1f\x7f]/.test(a) && !/^[/\\]/.test(a) && !/(^|[/\\])\.\.?([/\\]|$)/.test(a);
+// its URL; ? # and \ can't be part of a working id as it is written today, so encoding them changes no id that works
+export const blobSrc = (a) => (assetOk(a) ? '/_blob/' + a.replace(/[?#\\]/g, encodeURIComponent) : '');
 const KEY = (k) => (Number.isInteger(k) && Math.abs(k) <= 7 ? k : undefined);
 const TIME = (t) => { const m = /^(\d{1,2})\/(1|2|4|8|16)$/.exec(t); return m && +m[1] >= 1 && +m[1] <= 32 ? t : undefined; };
 const BAR = /^(\|:|:\||\|\||\|\]|:\|:|\|:\|)$/;
@@ -26,7 +31,8 @@ function measure(m, keep) {
   if (m?.unsure === true) q.unsure = true;
   return q;
 }
-const measures = (a, keep) => (Array.isArray(a) ? a.slice(0, 20) : []).map((m) => measure(m, keep));
+// a reading has at most 20 measures; a stored line can be longer after "Add measure after"
+const measures = (a, keep) => (Array.isArray(a) ? a.slice(0, keep ? 64 : 20) : []).map((m) => measure(m, keep));
 
 // a line as Claude read it
 export function tidy(r) {
@@ -55,7 +61,7 @@ function tidyLine(l) {
   const out = { state: ['wait', 'done', 'fail'].includes(l.state) ? l.state : Array.isArray(l.measures) ? 'done' : 'wait' };
   if (int(l.page, 0, 9) !== undefined) out.page = l.page;
   for (const f of ['w', 'h']) if (int(l[f], 1, 1e5)) out[f] = l[f];
-  if (typeof l.asset === 'string' && /^[\w.:~-]{1,200}$/.test(l.asset)) out.asset = l.asset;
+  if (assetOk(l.asset)) out.asset = l.asset;
   if (Array.isArray(l.measures)) {
     out.key = KEY(l.key) ?? 0;
     if (TIME(l.time)) out.time = l.time;
@@ -90,7 +96,7 @@ export function tidyPiece(p) {
   return out;
 }
 
-// Progress for piece `id` from a backup file: measure keys like "0.3" only, numbers only.
+// Progress for piece `id` from a backup file: measure keys like "0.3" only (line numbers for the layout epochs), numbers only.
 export function tidyProg(g, id) {
   const out = { kind: 'prog', id, m: {}, j: {} };
   if (!obj(g)) return out;
@@ -107,6 +113,8 @@ export function tidyProg(g, id) {
   }
   for (const [k, v] of keys(g.j)) if (v) out.j[k] = 1;
   if (obj(g.jp)) { out.jp = {}; for (const [k, v] of keys(g.jp)) if (num(v, 0, 200) !== undefined) out.jp[k] = v; }
+  if (obj(g.ja)) { const ja = Object.fromEntries(keys(g.ja).filter(([, v]) => num(v, 0, 1e14) !== undefined)); if (Object.keys(ja).length) out.ja = ja; }
+  if (obj(g.lay)) { const lay = Object.fromEntries(Object.entries(g.lay).filter(([k, v]) => /^\d{1,3}$/.test(k) && num(v, 0, 1e14) !== undefined).slice(0, 200)); if (Object.keys(lay).length) out.lay = lay; }
   for (const f of ['last', 'reset', 'rev']) if (num(g[f], 0, 1e14) !== undefined) out[f] = g[f];
   return out;
 }
