@@ -1,0 +1,782 @@
+import * as M from './music.js';
+import * as S from './score.js';
+import * as A from './audio.js';
+import * as P from './scan.js';
+import { PROMPT, HEADER, coachPrompt } from './prompts.js';
+
+/* ---------- small helpers ---------- */
+
+const $ = (id) => document.getElementById(id);
+const h = (tag, at, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(at || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'class') e.className = v;
+    else if (k in e && typeof v !== 'string') e[k] = v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  e.append(...kids.flat().filter((x) => x != null && x !== false));
+  return e;
+};
+const btn = (text, onclick, cls, at) => h('button', { type: 'button', class: cls, onclick, ...at }, text);
+const seg = (opts, val, pick, label) => h('div', { class: 'seg', role: 'group', 'aria-label': label }, opts.map(([v, t]) => h('button', { type: 'button', 'aria-pressed': String(v === val), onclick: (e) => { for (const b of e.currentTarget.parentNode.children) b.setAttribute('aria-pressed', String(b === e.currentTarget)); pick(v); } }, t)));
+const local = { get(k, d) { try { return JSON.parse(localStorage.getItem('stand.' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('stand.' + k, JSON.stringify(v)); } catch {} } };
+const day = (plus = 0) => { const d = new Date(); d.setDate(d.getDate() + plus); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const dayName = (s) => { const [y, m, d] = s.split('-').map(Number), n = Math.round((new Date(y, m - 1, d) - new Date(new Date().setHours(0, 0, 0, 0))) / 864e5); return n <= 0 ? 'today' : n === 1 ? 'tomorrow' : n < 7 ? new Date(y, m - 1, d).toLocaleDateString('en-US', { weekday: 'long' }) : 'in ' + n + ' days'; };
+const cap1 = (s) => s[0].toUpperCase() + s.slice(1);
+const clone = (x) => JSON.parse(JSON.stringify(x));
+
+/* ---------- example: opening of the anonymous Romance ---------- */
+
+const arp = (mel, b, g, bass) => ({ v: [mel.split(' ').map((n) => `${n}!a:8t ${b}!m:8t ${g}!i:8t`).join(' '), bass + '!p:2.'] });
+const EXAMPLE = {
+  kind: 'piece', id: 'example', example: true, title: 'Romance, opening', composer: 'Anonymous, 19th century', tempo: 84, tuning: 'std', size: 2, order: 'start', created: 0,
+  lines: [
+    { state: 'done', key: 1, time: '3/4', measures: [arp('B5 B5 B5', 'B4', 'G4', 'E3'), arp('B5 A5 G5', 'B4', 'G4', 'E3'), arp('G5 F5 E5', 'B4', 'G4', 'E3'), arp('E5 G5 B5', 'B4', 'G4', 'E3')] },
+    { state: 'done', key: 1, measures: [arp('E6 E6 E6', 'B4', 'G4', 'E3'), arp('E6 D6 C6', 'B4', 'G4', 'E3'), { ...arp('C6 B5 A5', 'E5', 'C5', 'A3'), pos: 'CV' }, { ...arp('A5 B5 C6', 'E5', 'C5', 'A3'), bar: '||' }] },
+  ],
+};
+
+/* ---------- storage: private to each viewer, browser-only as a fallback ---------- */
+
+const pieces = new Map([['example', EXAMPLE]]), progs = new Map(), blobs = new Map();
+const cap = { sample: null, assets: null, images: 0, col: null, asked: false };
+const pend = new Map(), chain = new Map();
+let loading = true;
+
+function save(doc) {
+  (doc.kind === 'piece' ? pieces : progs).set(doc.id, doc);
+  const key = (doc.kind === 'piece' ? 'piece-' : 'prog-') + doc.id;
+  if (!cap.col) { if (!loading) local.set('docs', { ...local.get('docs', {}), [key]: doc }); else pend.set(key, { doc }); return; }
+  clearTimeout(pend.get(key)?.timer);
+  pend.set(key, { doc, timer: setTimeout(() => flush(key), 600) });
+}
+function flush(key) {
+  const run = async () => {
+    const p = pend.get(key);
+    if (!p) return;
+    const body = clone(p.doc);
+    try {
+      await cap.col.doc(key).set(body);
+      if (pend.get(key) === p) pend.delete(key);
+    } catch (e) {
+      if (e?.code === 'unavailable' && !p.again) { p.again = true; setTimeout(() => flush(key), 1500 + Math.random() * 1500); return; }
+      if (pend.get(key) === p) pend.delete(key);
+      saved(e?.code === 'quota_exceeded' ? 'Storage is full, so the last change was not saved. Delete a piece to make room.' : 'The last change could not be saved.');
+    }
+  };
+  chain.set(key, (chain.get(key) || Promise.resolve()).then(run));
+}
+const saved = (t) => { $('saved').textContent = t; };
+const progOf = (p) => { if (!progs.has(p.id)) progs.set(p.id, { kind: 'prog', id: p.id, m: {}, j: {} }); return progs.get(p.id); };
+
+async function connect() {
+  const use = (n) => window.claude?.use ? window.claude.use(n).catch(() => null) : Promise.resolve(null);
+  use('sample').then(async (s) => {
+    cap.sample = s; cap.asked = true;
+    cap.images = s ? (await s.limits().catch(() => null))?.images?.maxCount || 0 : 0;
+    const off = !cap.images;
+    $('noread').hidden = !off;
+    if (off) $('noread').textContent = 'Reading a photo needs Claude, which isn’t available in this view. Open the page in Claude while signed in. The example below works anywhere.';
+    if (ui.view === 'check') render();
+  });
+  use('assets').then((a) => { cap.assets = a; });
+  const [db, user] = await Promise.all([use('db'), use('user')]);
+  const uid = db && user ? await user.id().catch(() => null) : null;
+  if (!uid) return offline();
+  const col = db.collection('data/users/' + uid);
+  let first = true;
+  const slow = setTimeout(() => { if (first) saved('Still loading your saved pieces.'); }, 10000);
+  col.onSnapshot((snap) => {
+    let changed = false;
+    const seen = new Set();
+    for (const d of snap.docs) {
+      seen.add(d.id);
+      if (pend.has(d.id) && !(first && !cap.col)) continue;
+      const body = clone(d.data()), map = body.kind === 'piece' ? pieces : body.kind === 'prog' ? progs : null;
+      if (!map || JSON.stringify(map.get(body.id)) === JSON.stringify(body)) continue;
+      if (reading.has(body.id)) continue;
+      map.set(body.id, body);
+      changed = true;
+    }
+    if (!snap.metadata.fromCache) {
+      clearTimeout(slow);
+      for (const id of pieces.keys()) if (id !== 'example' && !seen.has('piece-' + id) && !pend.has('piece-' + id) && !reading.has(id) && !fresh.has(id)) { pieces.delete(id); changed = true; }
+    }
+    if (first && (!snap.metadata.fromCache || snap.docs.length)) {
+      first = false; loading = false; cap.col = col;
+      for (const [k, p] of [...pend]) save(p.doc, k);
+      saved('');
+      changed = true;
+      route();
+    } else if (changed && (ui.view === 'home' || ui.view === 'piece')) render();
+  }, () => { clearTimeout(slow); if (first) { first = false; offline(); } else saved('Saving has stopped. Reload the page to continue.'); });
+}
+const fresh = new Set();
+function offline() {
+  if (!loading) return;
+  loading = false;
+  for (const d of Object.values(local.get('docs', {}))) (d.kind === 'piece' ? pieces : progs).set(d.id, d);
+  for (const [, p] of pend) save(p.doc);
+  pend.clear();
+  saved('Progress is kept in this browser only.');
+  route();
+}
+
+/* ---------- derived: measures, tab, sections, progress ---------- */
+
+const memo = new Map();
+function look(piece) {
+  const key = JSON.stringify([piece.lines.map((l) => (l.measures ? [l.key, l.time, l.measures] : 0)), piece.tuning, piece.size]);
+  const old = memo.get(piece.id);
+  if (old?.key === key) return old;
+  const ms = A.joinTies(M.assignTab(M.resolve(piece.lines, piece.tuning), piece.tuning));
+  const val = { key, ms, secs: M.sections(ms, piece.size) };
+  memo.set(piece.id, val);
+  return val;
+}
+const rec = (prog, sec) => prog.m[sec.ms.find((m) => !m.pickup)?.id ?? sec.id] || {};
+const stage = (prog, sec) => Math.min(...sec.ms.map((m) => prog.m[m.id]?.s || 0));
+const mark = (piece, sec, patch) => {
+  const prog = progOf(piece);
+  for (const m of sec.ms) prog.m[m.id] = { ...prog.m[m.id], ...patch, at: Date.now() };
+  prog.last = Date.now();
+  save(prog);
+};
+const STEPS = ['Listen', 'Find', 'Voices', 'Slow', 'Tempo'];
+function status(prog, sec) {
+  const s = stage(prog, sec), r = rec(prog, sec);
+  if (!s) return 'Not started';
+  if (s >= 5) return `Learned, refresh ${dayName(r.d || day())}`;
+  return s === 4 ? `At ${r.p || 60}% of tempo` : `Next step: ${STEPS[s === 2 && !sec.multi ? 3 : s].toLowerCase()}`;
+}
+function tasks(piece) {
+  const { secs } = look(piece), prog = progOf(piece), t = [], today = day();
+  const st = secs.map((s) => stage(prog, s));
+  secs.map((s, i) => ({ s, i })).filter(({ s, i }) => st[i] >= 5 && (rec(prog, s).d || today) <= today).sort((a, b) => (rec(prog, a.s).d || '').localeCompare(rec(prog, b.s).d || '')).slice(0, 2)
+    .forEach(({ s, i }) => t.push({ kind: 'sec', i, name: `Refresh ${s.name.toLowerCase()}`, sub: 'Play it once at full tempo' }));
+  secs.map((s, i) => ({ s, i })).filter(({ i }) => st[i] > 0 && st[i] < 5).sort((a, b) => (rec(prog, b.s).at || 0) - (rec(prog, a.s).at || 0)).slice(0, 2)
+    .forEach(({ s, i }) => t.push({ kind: 'sec', i, name: `Continue ${s.name.toLowerCase()}`, sub: status(prog, s) }));
+  const j = secs.findIndex((s, i) => i && st[i] >= 4 && st[i - 1] >= 4 && !prog.j[s.id]);
+  if (j > 0) t.push({ kind: 'join', i: j, name: `Join ${M.spanName([...secs[j - 1].ms, ...secs[j].ms]).toLowerCase()}`, sub: 'Play across the join without stopping' });
+  const left = secs.map((s, i) => ({ s, i })).filter(({ i }) => !st[i]);
+  if (piece.order === 'hard') left.sort((a, b) => b.s.hard - a.s.hard);
+  if (left[0]) t.push({ kind: 'sec', i: left[0].i, name: `Start ${left[0].s.name.toLowerCase()}`, sub: cap1(left[0].s.why.join(', ')) });
+  if (!t.length && secs.length) t.push({ kind: 'run', i: 0, name: 'Play the whole piece', sub: 'Every section is learned and joined' });
+  return t.slice(0, 4);
+}
+
+/* ---------- routing ---------- */
+
+const ui = { view: 'home', id: null, pr: null, scan: null, sel: null, undo: [] };
+const player = new A.Player();
+const go = (view, id) => { const to = view === 'home' ? 'library' : view === 'scan' ? 'scan' : `${view}-${id}`; if (location.hash === '#' + to) route(); else location.hash = to; };
+function route() {
+  const m = /^#(piece|practice|check)-([a-z0-9]+)$/.exec(location.hash);
+  player.stop();
+  if (m && pieces.has(m[2])) { ui.view = m[1]; ui.id = m[2]; }
+  else if (location.hash === '#scan' && ui.scan) ui.view = 'scan';
+  else { ui.view = 'home'; ui.id = null; }
+  if (ui.view === 'practice' && (!ui.pr || ui.pr.id !== ui.id)) { const t = tasks(pieces.get(ui.id))[0]; if (t) ui.pr = { id: ui.id, kind: t.kind, i: t.i }; else ui.view = 'piece'; }
+  if (ui.view !== 'check') ui.sel = null;
+  render();
+  scrollTo(0, 0);
+}
+addEventListener('hashchange', route);
+$('back').onclick = () => (ui.view === 'practice' || ui.view === 'check' ? go('piece', ui.id) : go('home'));
+
+let cleanup = () => {};
+function render() {
+  cleanup(); cleanup = () => {};
+  const home = ui.view === 'home', p = pieces.get(ui.id);
+  $('home').hidden = !home; $('main').hidden = home; $('back').hidden = home;
+  $('where').textContent = home ? '' : ui.view === 'scan' ? 'New piece' : p.title || 'Untitled piece';
+  document.body.dataset.v = ui.view;
+  $('main').replaceChildren();
+  ({ home: vHome, scan: vScan, piece: vPiece, check: vCheck, practice: vPractice })[ui.view](p);
+}
+
+/* ---------- home ---------- */
+
+function art() {
+  const g = S.svg('svg', { class: 'g', viewBox: '0 0 1100 520' }), y = 260, cx = 560;
+  g.append(S.svg('path', { d: 'M-900 290 420 322 560 440 880 372 1040 560H-900Z', fill: 'var(--fdim)' }));
+  const r = S.rosette(Array.from({ length: 44 }, () => ({ stage: 5, joined: true, name: '' })));
+  for (const [k, v] of Object.entries({ x: cx - 205, y: y - 205, width: 410, height: 410 })) r.setAttribute(k, v);
+  g.append(r, S.svg('path', { d: `M-900 ${y - 66}H${cx - 88}Q${cx - 98} ${y} ${cx - 88} ${y + 66}H-900Z`, fill: 'light-dark(#1d1815,#171310)' }));
+  for (let i = 0; i < 14; i++) { const x = cx - 130 - i * (30 + i * 2.6); g.append(S.svg('line', { x1: x, x2: x, y1: y - 66, y2: y + 66, stroke: '#d8c7a6', 'stroke-width': 3 })); }
+  g.append(S.svg('rect', { x: 905, y: y - 118, width: 62, height: 236, rx: 5, fill: 'light-dark(#1d1815,#171310)' }), S.svg('rect', { x: 918, y: y - 70, width: 9, height: 140, fill: '#fff6e6' }));
+  for (let i = 0; i < 6; i++) { const s = y - 50 + i * 20; g.append(S.svg('line', { x1: -900, x2: 950, y1: s + 5, y2: s + 5, stroke: '#1d1815', opacity: 0.25, 'stroke-width': 3 }), S.svg('line', { x1: -900, x2: 950, y1: s, y2: s, stroke: i < 3 ? '#fffaf0' : '#e3ddd2', 'stroke-width': 1.6 + i * 0.5 })); }
+  return g;
+}
+$('art').append(art());
+
+function vHome() {
+  const list = [...pieces.values()].sort((a, b) => (progs.get(b.id)?.last || b.created) - (progs.get(a.id)?.last || a.created) || a.id.localeCompare(b.id));
+  const mine = list.filter((p) => !p.example);
+  $('list').replaceChildren(
+    ...(loading ? [h('p', { class: 'mut', style: 'padding-block:14px' }, 'Loading your pieces…')] : !mine.length ? [h('p', { class: 'mut', style: 'padding-block:14px' }, 'None yet. Photograph a score, or try the example first.')] : []),
+    ...[...mine, ...list.filter((p) => p.example)].map((p) => {
+      const { secs } = look(p), prog = progs.get(p.id) || { m: {}, j: {} }, n = secs.filter((s) => stage(prog, s) >= 5).length, wait = p.lines.filter((l) => l.state !== 'done').length;
+      return h('button', { class: 'piece', type: 'button', onclick: () => go(secs.length ? 'piece' : 'check', p.id) },
+        ros(p, prog), h('span', {}, h('b', {}, p.title || 'Untitled piece'), h('span', { class: 'mut' }, [p.example ? 'Example' : '', p.composer].filter(Boolean).join(', ')), h('span', { class: 'small', style: 'display:block' }, wait ? `${wait} of ${p.lines.length} lines still to read` : `${n} of ${secs.length} sections learned`)));
+    }));
+}
+const ros = (p, prog, o) => S.rosette((look(p).secs.length ? look(p).secs : [{ name: '', id: '' }]).map((s, i) => ({ name: s.name, stage: s.ms ? stage(prog, s) : 0, joined: !!prog.j[s.id], current: o?.cur === i })), o);
+
+/* ---------- photos ---------- */
+
+$('shoot').onclick = () => $('cam').click();
+$('choose').onclick = () => $('pick').click();
+for (const id of ['cam', 'pick']) $(id).onchange = async (e) => {
+  const files = [...e.target.files].slice(0, 4);
+  e.target.value = '';
+  if (!files.length) return;
+  ui.scan ||= { pages: [] };
+  ui.scan.busy = true;
+  go('scan');
+  for (const f of files) {
+    if (ui.scan.pages.length >= 4) break;
+    try { ui.scan.pages.push(await prep(await P.loadPage(f))); } catch (err) { console.warn(err); ui.scan.err = 'That image could not be opened. Try a JPEG or PNG.'; }
+    if (ui.view === 'scan') render();
+  }
+  ui.scan.busy = false;
+  if (ui.view === 'scan') render();
+};
+async function prep(canvas) {
+  await new Promise((r) => setTimeout(r, 30));
+  const f = P.findLines(canvas), t = await P.thumb(f.page);
+  return { page: f.page, x0: f.x0, x1: f.x1, bands: f.bands, thumb: t.blob, url: URL.createObjectURL(t.blob) };
+}
+
+function vScan() {
+  const sc = ui.scan, n = () => sc.pages.reduce((a, p) => a + p.bands.length, 0);
+  const goBtn = btn('', start, 'go');
+  const count = () => { goBtn.textContent = n() === 1 ? 'Read 1 line' : `Read ${n()} lines`; goBtn.disabled = !n() || sc.busy; };
+  const wrap = h('section', { class: 'wrap' },
+    h('h1', {}, 'Check the lines'),
+    h('p', { style: 'margin-top:10px;max-width:60ch' }, 'Each box should hold one line of music, with its ledger lines and fingering numbers inside. Drag the handles to adjust.'),
+    sc.err && h('p', { class: 'flag', style: 'margin-top:8px' }, sc.err),
+    sc.pages.map((p, pi) => pageView(p, pi)),
+    sc.busy && h('p', { class: 'mut', style: 'padding-block:20px' }, 'Straightening the photo and finding the staves…'),
+    h('div', { class: 'row', style: 'margin-top:12px' }, goBtn, sc.pages.length < 4 && btn('Photograph next page', () => $('cam').click()), sc.pages.length < 4 && btn('Add images', () => $('pick').click())),
+    h('p', { class: 'mut small', id: 'cutting', role: 'status', style: 'margin-top:10px' }, cap.images ? 'Reading uses your Claude plan, about one request per line.' : ''));
+  sc.err = '';
+  $('main').append(wrap);
+  count();
+
+  function pageView(p, pi) {
+    const box = h('div', { class: 'page' }, h('img', { src: p.url, alt: `Page ${pi + 1}` }));
+    const draw = () => {
+      box.querySelectorAll('.band').forEach((b) => b.remove());
+      p.bands.sort((a, b) => a.y0 - b.y0).forEach((b, i) => {
+        const e = h('div', { class: 'band' }, h('b', {}, i + 1), btn('Remove', () => { p.bands.splice(p.bands.indexOf(b), 1); draw(); count(); }), h('i', { class: 'a' }), h('i', { class: 'z' }));
+        const put = () => { e.style.top = b.y0 * 100 + '%'; e.style.height = (b.y1 - b.y0) * 100 + '%'; e.style.left = p.x0 * 100 + '%'; e.style.right = (1 - p.x1) * 100 + '%'; };
+        e.querySelectorAll('i').forEach((k) => {
+          k.onpointerdown = (ev) => { k.setPointerCapture(ev.pointerId); ev.preventDefault(); };
+          k.onpointermove = (ev) => {
+            if (!k.hasPointerCapture(ev.pointerId)) return;
+            const r = box.getBoundingClientRect(), y = Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height));
+            if (k.className === 'a') b.y0 = Math.min(y, b.y1 - 0.03); else b.y1 = Math.max(y, b.y0 + 0.03);
+            put();
+          };
+        });
+        put();
+        box.append(e);
+      });
+    };
+    draw();
+    return h('div', { style: 'margin-top:16px' },
+      h('div', { class: 'row' }, h('h3', { class: 'grow' }, `Page ${pi + 1}`),
+        btn('Add a line', () => {
+          const edges = [0, ...p.bands.flatMap((b) => [b.y0, b.y1]), 1];
+          let best = [0.4, 0.55], size = -1;
+          for (let i = 0; i < edges.length; i += 2) if (edges[i + 1] - edges[i] > size) { size = edges[i + 1] - edges[i]; best = [edges[i], edges[i + 1]]; }
+          const mid = (best[0] + best[1]) / 2, half = Math.max(0.04, Math.min(0.08, size / 2));
+          p.bands.push({ y0: Math.max(0, mid - half), y1: Math.min(1, mid + half) }); draw(); count();
+        }),
+        btn('Rotate', async (e) => { e.target.disabled = true; sc.pages[pi] = await prep(P.turn(p.page, 90)); render(); }),
+        btn('Delete', () => { sc.pages.splice(pi, 1); sc.pages.length ? render() : (ui.scan = null, go('home')); })),
+      !p.bands.length && h('p', { class: 'flag' }, 'No staves found here. Add the lines by hand, or retake the photo flat and in even light.'), box);
+  }
+
+  async function start() {
+    goBtn.disabled = true; sc.busy = true;
+    const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 5), lines = [], total = n();
+    const say = (t) => { const c = $('cutting'); if (c) c.textContent = t; };
+    for (const [pi, p] of sc.pages.entries()) for (const b of p.bands) {
+      say(`Cutting out line ${lines.length + 1} of ${total}…`);
+      const s = await P.cut(p.page, p.x0, p.x1, b.y0, b.y1, b.a), l = { state: 'wait', page: pi, w: s.w, h: s.h };
+      blobs.set(id + '.' + lines.length, s.blob);
+      if (cap.assets) try { l.asset = (await cap.assets.upload(s.blob)).id; } catch (e) { console.warn('upload', e?.code); }
+      lines.push(l);
+    }
+    const piece = { kind: 'piece', id, title: '', composer: '', tempo: 72, tuning: 'std', size: 0, order: 'start', created: Date.now(), lines };
+    tops.set(id, sc.pages[0].thumb);
+    sc.pages.forEach((p) => { URL.revokeObjectURL(p.url); p.page.width = 1; });
+    ui.scan = null;
+    fresh.add(id);
+    save(piece);
+    history.replaceState(null, '', '#library');
+    go('check', id);
+    read(piece);
+  }
+}
+
+/* ---------- reading with Claude ---------- */
+
+const reading = new Map(), tops = new Map();
+const COPY = {
+  not_granted: 'Claude wasn’t allowed to read the photo. Reload the page to be asked again.', sampling_disabled: 'Claude isn’t available for this account here.', images_unavailable: 'This view can’t send photos to Claude. Open the page in Claude on the web or in the app.',
+  rate_limited: 'Claude’s limit was reached. Wait a while, then continue reading.', session_expired: 'You were signed out. Sign in and continue.', invalid_json: 'The answer for this line was incomplete. Read it again.', empty_completion: 'Nothing came back for this line. Read it again.',
+  refused: 'Claude declined to read this line.', image_rejected: 'This strip could not be sent.',
+};
+const why = (e) => (e?.code || console.warn('read', e), COPY[e?.code] || 'The connection dropped while reading. Read it again.');
+const stripSrc = (piece, li) => { const b = blobs.get(piece.id + '.' + li); if (b) return (b.url ||= URL.createObjectURL(b)); return piece.lines[li].asset ? '/_blob/' + piece.lines[li].asset : ''; };
+
+async function read(piece, only, hint) {
+  if (!cap.images) return;
+  const run = reading.get(piece.id) || { busy: new Set(), ctl: new AbortController(), halt: '' };
+  run.halt = '';
+  reading.set(piece.id, run);
+  const todo = only != null ? [only] : piece.lines.map((l, i) => (l.state !== 'done' && !run.busy.has(i) ? i : -1)).filter((i) => i >= 0);
+  const work = async () => {
+    while (todo.length && !run.halt) {
+      const li = todo.shift();
+      run.busy.add(li); lineChanged(piece, li);
+      try { await readLine(piece, li, run.ctl.signal, hint); }
+      catch (e) {
+        if (e?.code !== 'cancelled') {
+          if (piece.lines[li].state !== 'done') piece.lines[li].state = 'fail';
+          run.err ||= {}; run.err[li] = why(e);
+          if (!['invalid_json', 'empty_completion', 'refused', 'image_rejected', 'upstream_error'].includes(e?.code)) run.halt = why(e);
+        }
+      }
+      run.busy.delete(li);
+      save(piece);
+      lineChanged(piece, li);
+    }
+  };
+  if (only == null && todo[0] === 0) { const rest = todo.splice(1); await work(); todo.push(...rest); } // the first line carries the meter
+  await Promise.all([work(), work()]);
+  if (!run.busy.size) { if (!run.halt && !run.err) reading.delete(piece.id); run.idle = true; } else run.idle = false;
+  lineChanged(piece, -1);
+}
+
+async function readLine(piece, li, signal, hint) {
+  const src = stripSrc(piece, li);
+  if (!src) throw { code: 'image_rejected' };
+  const room = cap.images, first = li === 0 && !piece.title && tops.has(piece.id);
+  const [whole, ...parts] = [...(await P.closeUps(src, 1)), ...(room >= 3 ? await P.closeUps(src, 2) : [])];
+  const images = [whole, ...parts], withTop = first && room > images.length;
+  if (withTop) images.push(tops.get(piece.id));
+  const before = piece.lines.slice(0, li).findLast?.((l) => l.measures), time = before ? M.resolve([...piece.lines.slice(0, li)], piece.tuning).at(-1)?.time : null;
+  const r = await cap.sample.json(PROMPT({ parts: parts.length, time, hint }) + (withTop ? HEADER(images.length) : ''), { images, modelTier: 'complex', signal, cache: false });
+  const line = tidy(r);
+  if (!line.measures.length) throw { code: 'empty_completion' };
+  if (piece.lines[li].measures) ui.undo.push({ id: piece.id, li, was: clone(piece.lines[li]) });
+  Object.assign(piece.lines[li], line, { state: 'done' });
+  if (!line.time) delete piece.lines[li].time;
+  const run = reading.get(piece.id);
+  if (run?.err) { delete run.err[li]; if (!Object.keys(run.err).length) run.err = null; }
+  if (withTop) {
+    const s = (x, n) => (typeof x === 'string' ? x.trim().slice(0, n) : '');
+    piece.title ||= s(r.title, 80);
+    piece.composer ||= s(r.composer, 80);
+    if (r.tempo >= 20 && r.tempo <= 240) piece.tempo = Math.round(r.tempo);
+    if (M.TUNINGS[r.tuning]) piece.tuning = r.tuning;
+  }
+}
+
+function tidy(r) {
+  const key = (k) => (Number.isInteger(k) && Math.abs(k) <= 7 ? k : undefined), time = (t) => (/^\d{1,2}\/(1|2|4|8|16)$/.test(t) ? t : undefined);
+  const out = { key: key(r?.key) ?? 0, time: time(r?.time), measures: [] };
+  for (const m of Array.isArray(r?.measures) ? r.measures.slice(0, 20) : []) {
+    const q = { v: (Array.isArray(m?.v) ? m.v : []).filter((s) => typeof s === 'string' && s.trim()).slice(0, 4).map((s) => s.trim().slice(0, 900)) };
+    if (key(m?.key) !== undefined) q.key = m.key;
+    if (time(m?.time)) q.time = m.time;
+    if (/^(\|:|:\||\|\||\|\]|:\|:|\|:\|)$/.test(m?.bar)) q.bar = m.bar;
+    if (m?.end === 1 || m?.end === 2) q.end = m.end;
+    if (typeof m?.pos === 'string' && m.pos.trim()) q.pos = m.pos.trim().slice(0, 14);
+    if (m?.unsure === true) q.unsure = true;
+    out.measures.push(q);
+  }
+  return out;
+}
+
+/* ---------- check the reading ---------- */
+
+let lineChanged = () => {};
+
+function vCheck(piece) {
+  const top = h('div', {}), host = h('div', {}), edit = h('div', { id: 'edit', hidden: true }), cells = [], sheets = [];
+  const title = h('input', { id: 'f-title', value: piece.title, placeholder: 'Title', onchange: (e) => { piece.title = e.target.value.trim(); $('where').textContent = piece.title || 'Untitled piece'; save(piece); } });
+  const comp = h('input', { id: 'f-comp', value: piece.composer, onchange: (e) => { piece.composer = e.target.value.trim(); save(piece); } });
+  $('main').append(h('section', { class: 'wrap' }, h('h1', {}, 'Compare with the photo'),
+    h('p', { style: 'margin:10px 0 14px;max-width:62ch' }, 'Claude reads most notes well but not all of them, above all in dense chords. Play a line or compare it with the strip above it, and tap any note to correct it.'),
+    h('div', { class: 'set' }, h('label', {}, 'Title', title), h('label', {}, 'Composer', comp)), top, host), edit);
+
+  const io = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { const li = cells.indexOf(e.target); if (li >= 0 && !e.target.drawn) { e.target.drawn = true; sheet(li); } } }), { rootMargin: '500px' });
+  let live = -1;
+  cleanup = () => { io.disconnect(); lineChanged = () => {}; };
+
+  const head = () => {
+    const run = reading.get(piece.id), done = piece.lines.filter((l) => l.state === 'done').length, all = piece.lines.length, busy = run?.busy.size;
+    const flags = look(piece).ms.filter((m) => m.issues.length || m.unsure).length;
+    top.replaceChildren(h('div', { class: 'note', style: 'margin-top:14px' },
+      h('p', { role: 'status' }, busy ? `${done} of ${all} lines read. A line takes up to two minutes. Keep this page open; you can already practice the lines that are done.` : done < all ? `${done} of ${all} lines read.` : flags ? `All ${all} lines read. ${flags} ${flags === 1 ? 'measure needs' : 'measures need'} a look.` : `All ${all} lines read, and every measure adds up.`),
+      run?.halt && h('p', { class: 'flag' }, run.halt), !cap.images && cap.asked && done < all && h('p', { class: 'flag' }, COPY.images_unavailable),
+      h('div', { class: 'row', style: 'margin-top:10px' }, done > 0 && btn('Start practicing', () => go('piece', piece.id), 'go'), !busy && done < all && cap.images > 0 && btn('Continue reading', () => { const r = reading.get(piece.id); if (r) r.err = null; read(piece); }))));
+  };
+  const sheet = (li) => {
+    const box = cells[li].querySelector('.sheet');
+    if (box) sheets[li] = S.drawScore(box, look(piece).ms.filter((m) => m.li === li), { mode: 'both', plain: true, sel: ui.sel, onNote: (n, m) => pick({ li, mi: m.mi, vi: n.vi, ti: n.ti, ni: n.ni }, n), onMeasure: (m) => pick({ li, mi: m.mi }) });
+  };
+  const cell = (li) => {
+    const l = piece.lines[li], run = reading.get(piece.id), busy = run?.busy.has(li), ms = look(piece).ms.filter((m) => m.li === li), src = stripSrc(piece, li), e = cells[li];
+    const scroll = e.querySelector('.strip')?.scrollLeft || 0;
+    e.replaceChildren(
+      h('div', { class: 'row' }, h('h3', { class: 'grow' }, `Line ${li + 1}`, ms.length ? h('span', { class: 'mut', style: 'font:400 15px Figtree,sans-serif' }, `  ${M.spanName(ms).toLowerCase()}`) : ''),
+        ms.length > 0 && btn(live === li ? 'Stop' : 'Play', () => play(li)), cap.images > 0 && src && !busy && l.state !== 'wait' && btn('Read again', () => again(li))),
+      src ? h('div', { class: 'strip', style: 'margin-top:8px' }, h('img', { src, alt: `Photo of line ${li + 1}`, onerror: (ev) => ev.target.parentNode.remove() })) : '',
+      busy ? h('p', { class: 'mut', style: 'margin-top:10px', role: 'status' }, 'Reading this line…') : run?.err?.[li] ? h('p', { class: 'flag', style: 'margin-top:10px' }, run.err[li]) : l.state === 'wait' ? h('p', { class: 'mut', style: 'margin-top:10px' }, 'Waiting its turn.') : l.state === 'fail' ? h('p', { class: 'flag', style: 'margin-top:10px' }, 'This line wasn’t read.') : '',
+      ms.length ? h('div', { class: 'sheet', style: 'margin-top:6px' }) : '',
+      ...ms.filter((m) => m.issues.length || m.unsure).map((m) => h('p', { class: 'flag' }, btn(`Measure ${m.no || 'pickup'}`, () => pick({ li, mi: m.mi }), 'txt'), ': ' + [...m.issues, ...(m.unsure ? ['hard to read in the photo'] : [])].join('; '))));
+    const st = e.querySelector('.strip');
+    if (st) st.scrollLeft = scroll;
+    if (e.drawn) sheet(li);
+  };
+  const again = (li) => {
+    const bad = look(piece).ms.filter((m) => m.li === li && m.issues.length).map((m) => `measure ${m.mi + 1} of the line: ${m.issues.join(', ')}`);
+    const r = reading.get(piece.id); if (r?.err) delete r.err[li];
+    read(piece, li, bad.length ? bad.join('; ') : '');
+  };
+  const play = (li) => {
+    const was = live, ms = look(piece).ms.filter((m) => m.li === li);
+    player.stop();
+    live = -1;
+    if (was >= 0) { sheets[was]?.cursor(); cells[was].querySelector('.row button').textContent = 'Play'; }
+    if (was === li) return;
+    live = li;
+    cells[li].querySelector('.row button').textContent = 'Stop';
+    player.start({ ms, bpm: piece.tempo * 0.75, loop: false, count: false, click: () => false, onSlice: (m, s) => sheets[li]?.cursor(m, s), onEnd: () => play(li) });
+  };
+  lineChanged = (p, li) => { if (p !== piece) return; if (li >= 0) { title.value ||= piece.title; comp.value ||= piece.composer; $('where').textContent = piece.title || 'Untitled piece'; piece.lines.forEach((_, i) => i >= li && (i === li || piece.lines[i].measures) && cell(i)); } head(); };
+
+  piece.lines.forEach((l, li) => { const e = h('div', { class: 'ln' }); cells.push(e); host.append(e); cell(li); io.observe(e); });
+  head();
+  if (ui.jump != null) { const li = ui.jump; ui.jump = null; requestAnimationFrame(() => cells[li]?.scrollIntoView({ block: 'start' })); }
+
+  /* correcting */
+  function pick(sel) {
+    const old = ui.sel;
+    ui.sel = sel;
+    if (old && old.li !== sel?.li) sheet(old.li);
+    if (sel) {
+      sheet(sel.li);
+      const st = cells[sel.li].querySelector('.strip'), n = piece.lines[sel.li].measures.length;
+      if (st) st.scrollTo({ left: ((sel.mi + 0.5) / n) * st.scrollWidth - st.clientWidth / 2, behavior: 'smooth' });
+    }
+    panel();
+  }
+  const meas = () => piece.lines[ui.sel.li].measures[ui.sel.mi];
+  const commit = (fn) => {
+    const { li } = ui.sel;
+    ui.undo.push({ id: piece.id, li, was: clone(piece.lines[li]) });
+    if (ui.undo.length > 60) ui.undo.shift();
+    fn();
+    save(piece);
+    piece.lines.forEach((l, i) => i >= li && l.measures && (i === li || cells[i].drawn) && cell(i));
+    head(); panel();
+  };
+  const token = (fn) => commit(() => {
+    const { vi, ti, ni } = ui.sel, v = M.splitVoice(meas().v[vi]), t = M.parseToken(v[ti]), r = fn(t, t.notes[ni], v);
+    if (r !== false) v[ti] = M.formatToken(t);
+    meas().v[vi] = v.join(' ');
+    delete meas().unsure;
+  });
+  const undo = () => {
+    const i = ui.undo.findLastIndex((u) => u.id === piece.id);
+    if (i < 0) return;
+    const [u] = ui.undo.splice(i, 1);
+    piece.lines[u.li] = u.was;
+    save(piece);
+    ui.sel = null;
+    piece.lines.forEach((l, k) => k >= u.li && l.measures && cell(k));
+    head(); panel();
+  };
+  function panel() {
+    const s = ui.sel;
+    edit.hidden = !s;
+    if (!s) return edit.replaceChildren();
+    const m = look(piece).ms.find((x) => x.li === s.li && x.mi === s.mi);
+    if (!m) { ui.sel = null; return panel(); }
+    const ev = s.ti != null && m.voices.find((v) => v.vi === s.vi)?.events.find((e) => e.ti === s.ti), n = ev && ev.notes[s.ni];
+    const bar = (name) => h('div', { class: 'row' }, h('b', { class: 'grow' }, name), ui.undo.some((u) => u.id === piece.id) && btn('Undo', undo), btn('Done', () => { const li = ui.sel.li; ui.sel = null; sheet(li); panel(); }, 'go'));
+    if (!n) {
+      const v = [...meas().v, ''].slice(0, 4);
+      edit.replaceChildren(h('div', { class: 'in' }, bar(`Measure ${m.no || 'pickup'}`),
+        ...v.map((t, i) => h('input', { id: 'v' + i, value: t, spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', 'aria-label': `Voice ${i + 1}`, placeholder: i ? 'Another voice, such as E3:2.' : 'E5:8 D5:8 C5+G4:4', onchange: (e) => commit(() => { const a = [...meas().v]; a[i] = e.target.value.trim(); meas().v = a.filter(Boolean); delete meas().unsure; }) })),
+        h('p', { class: 'small mut' }, 'Pitch:length, as in E5:8 or F#4:4. for dotted. + stacks a chord, r:4 is a rest, t after the length is a triplet, _ ties, @3 sets the string.'),
+        h('div', { class: 'scroll' },
+          h('select', { id: 'f-time', 'aria-label': 'Meter from here', style: 'width:auto', onchange: (e) => commit(() => { meas().time = e.target.value; if (s.mi === 0) piece.lines[s.li].time = e.target.value; }) }, [...new Set([m.time, '2/4', '3/4', '4/4', '2/2', '3/8', '6/8', '9/8', '12/8', '3/2', '5/4'])].map((t) => h('option', { value: t, selected: t === m.time }, t))),
+          h('select', { id: 'f-key', 'aria-label': 'Key signature from here', style: 'width:auto', onchange: (e) => commit(() => { const k = +e.target.value; piece.lines.forEach((l, i) => { if (i > s.li && l.key === m.key) l.key = k; }); if (s.mi === 0) piece.lines[s.li].key = k; else meas().key = k; }) }, Array.from({ length: 15 }, (_, i) => i - 7).map((k) => h('option', { value: String(k), selected: k === m.key }, k ? `${Math.abs(k)} ${k > 0 ? '♯' : '♭'}` : 'No ♯ or ♭'))),
+          btn('Add measure after', () => commit(() => piece.lines[s.li].measures.splice(s.mi + 1, 0, { v: ['r:1'] }))),
+          btn('Delete measure', () => commit(() => piece.lines[s.li].measures.splice(s.mi, 1))))));
+      return;
+    }
+    const step = (d) => token((t, q) => { const i = 'CDEFGAB'.indexOf(q.step) + d; q.oct += Math.floor(i / 7); q.step = 'CDEFGAB'[(i + 7) % 7]; q.acc = ''; q.string = 0; q.finger = null; });
+    const open = M.TUNINGS[piece.tuning].midi, strings = open.map((o, i) => ({ i: i + 1, f: n.midi - o })).filter((x) => x.f >= 0 && x.f <= 19);
+    const tog = (label, on, fn, al) => btn(label, fn, 'tog', { 'aria-pressed': String(on), 'aria-label': al });
+    edit.replaceChildren(h('div', { class: 'in' }, bar(`Measure ${m.no || 'pickup'}, ${M.pitchName(n.midi)} on string ${n.str}`),
+      h('div', { class: 'scroll' }, h('span', {}, 'Pitch'), btn('↑', () => step(1), '', { 'aria-label': 'One step up' }), btn('↓', () => step(-1), '', { 'aria-label': 'One step down' }),
+        ['#', 'b', 'n'].map((a) => tog({ '#': '♯', b: '♭', n: '♮' }[a], n.acc === a, () => token((t, q) => { q.acc = q.acc === a ? '' : a; q.string = 0; }), { '#': 'Sharp', b: 'Flat', n: 'Natural' }[a])),
+        h('span', {}, 'String'), strings.map((x) => tog(`${x.i} (${x.f ? 'fret ' + x.f : 'open'})`, n.str === x.i, () => token((t, q) => { q.string = x.i; })))),
+      h('div', { class: 'scroll' }, h('span', {}, 'Length'), [[1, 'whole'], [2, 'half'], [4, 'quarter'], [8, '8th'], [16, '16th'], [32, '32nd']].map(([b, t]) => tog(t, ev.base === b, () => token((q) => { q.base = b; }))),
+        tog('dot', ev.dots > 0, () => token((t) => { t.dots = t.dots ? 0 : 1; })), tog('triplet', !!ev.tup, () => token((t) => { t.tup = t.tup ? '' : 't'; })), tog('tie', ev.tie, () => token((t) => { t.tie = !t.tie; }))),
+      h('div', { class: 'scroll' },
+        btn('Add note above', () => token((t, q) => { const i = 'CDEFGAB'.indexOf(q.step) + 2; t.notes.push({ step: 'CDEFGAB'[i % 7], acc: '', oct: q.oct + Math.floor(i / 7), string: 0, finger: null, rh: '' }); ui.sel = { ...s, ni: t.notes.length - 1 }; })),
+        btn('Add after', () => token((t, q, v) => { v.splice(s.ti + 1, 0, M.formatToken({ ...t, tie: false, slur: false, notes: [{ ...q, string: 0, finger: null }] })); ui.sel = { ...s, ti: s.ti + 1, ni: 0 }; return false; })),
+        btn('Delete note', () => token((t) => { t.notes.splice(s.ni, 1); if (!t.notes.length) t.rest = true; ui.sel = { li: s.li, mi: s.mi }; })),
+        btn('Edit measure as text', () => pick({ li: s.li, mi: s.mi })))));
+    A.pluck(n.midi, null, 1);
+  }
+  if (ui.sel) pick(ui.sel);
+}
+
+/* ---------- a piece ---------- */
+
+const open = (id, t) => { ui.pr = { id, kind: t.kind, i: t.i, step: t.step }; go('practice', id); };
+
+function vPiece(piece) {
+  const { secs, ms } = look(piece), prog = progOf(piece), t = tasks(piece), first = t[0];
+  if (!secs.length) return go('check', piece.id);
+  const chev = () => S.svg('svg', { width: 12, height: 20, viewBox: '0 0 12 20', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, S.svg('path', { d: 'm2 3 7 7-7 7' }));
+  const item = (name, sub, fn) => h('button', { class: 'task', type: 'button', onclick: fn }, h('span', {}, h('b', {}, name), h('span', { class: 'small' }, sub)), chev());
+  const left = piece.lines.filter((l) => l.state !== 'done').length, flags = ms.filter((m) => m.issues.length || m.unsure).length;
+  const beat = ms[0].met, unit = beat.compound ? 'dotted beats' : { 2: 'half notes', 4: 'quarter notes', 8: 'eighth notes' }[beat.d] || 'beats';
+  $('main').append(
+    h('section', { class: 'field' }, h('div', { class: 'wrap' },
+      h('div', { class: 'rosbox' }, ros(piece, prog, { onPick: (i) => open(piece.id, { kind: 'sec', i }), cur: first.kind === 'run' ? -1 : first.i }),
+        h('div', { class: 'mid' }, h('span', {}, first.kind === 'join' ? 'Join two sections' : first.kind === 'run' ? 'Whole piece' : secs[first.i].name), btn('Practice', () => open(piece.id, first)))),
+      h('div', { style: 'width:100%' }, h('h1', {}, piece.title || 'Untitled piece'), piece.composer && h('p', { style: 'margin-top:6px' }, piece.composer),
+        h('h2', { style: 'margin:20px 0 2px' }, 'Do this today'), t.map((x) => item(x.name, x.sub, () => open(piece.id, x)))))),
+    h('section', { class: 'wrap' },
+      (left > 0 || flags > 0) && h('div', { class: 'note', style: 'margin-bottom:20px' }, h('p', {}, left ? `${left} of ${piece.lines.length} lines are not read yet.` : `${flags} ${flags === 1 ? 'measure looks' : 'measures look'} misread.`), btn(left ? 'Go to the reading' : 'Check them against the photo', () => go('check', piece.id), 'txt')),
+      h('h2', {}, 'All sections'), secs.map((s, i) => item(s.name, `${status(prog, s)}. ${cap1(s.why.join(', '))}.`, () => open(piece.id, { kind: 'sec', i }))),
+      h('div', { class: 'row', style: 'margin-block:16px 30px' }, btn('Play the whole piece', () => open(piece.id, { kind: 'run', i: 0 })), btn('Check or correct notes', () => go('check', piece.id))),
+      h('h2', { style: 'margin-bottom:12px' }, 'Setup'),
+      h('div', { class: 'set' },
+        h('label', {}, `Goal tempo in ${unit}`, h('input', { id: 's-tempo', type: 'number', inputmode: 'numeric', min: '20', max: '240', value: String(piece.tempo), onchange: (e) => { const v = Math.round(+e.target.value); if (v >= 20 && v <= 240) { piece.tempo = v; save(piece); } else e.target.value = piece.tempo; } })),
+        sel('Tuning', 's-tune', Object.entries(M.TUNINGS).map(([k, v]) => [k, v.name]), piece.tuning, (v) => { piece.tuning = v; }),
+        sel('Section length', 's-size', [['0', 'Automatic'], ['1', '1 measure'], ['2', '2 measures'], ['4', '4 measures'], ['8', '8 measures']], String(piece.size), (v) => { piece.size = +v; }),
+        sel('Learning order', 's-order', [['start', 'From the start'], ['hard', 'Hardest first']], piece.order, (v) => { piece.order = v; })),
+      h('div', { class: 'row', style: 'margin-top:26px' }, confirmBtn('Reset progress', 'Reset all progress?', () => { progs.delete(piece.id); save({ kind: 'prog', id: piece.id, m: {}, j: {} }); render(); }), !piece.example && confirmBtn('Delete piece', 'Delete for good?', () => remove(piece)))));
+  function sel(name, id, opts, val, set) { return h('label', {}, name, h('select', { id, onchange: (e) => { set(e.target.value); save(piece); const y = scrollY; render(); scrollTo(0, y); } }, opts.map(([v, t]) => h('option', { value: v, selected: v === val }, t)))); }
+}
+function confirmBtn(text, ask, fn) {
+  let armed = 0;
+  return btn(text, (e) => { if (armed) return fn(); armed = 1; e.target.textContent = ask; e.target.style.color = 'var(--red)'; setTimeout(() => { armed = 0; e.target.textContent = text; e.target.style.color = ''; }, 4000); });
+}
+async function remove(piece) {
+  reading.get(piece.id)?.ctl.abort(); reading.delete(piece.id);
+  pieces.delete(piece.id); progs.delete(piece.id); fresh.delete(piece.id);
+  for (const k of ['piece-' + piece.id, 'prog-' + piece.id]) {
+    clearTimeout(pend.get(k)?.timer); pend.delete(k);
+    if (cap.col) (chain.get(k) || Promise.resolve()).then(() => cap.col.doc(k).delete()).catch(() => saved('The piece could not be deleted. Try again.'));
+    else { const d = local.get('docs', {}); delete d[k]; local.set('docs', d); }
+  }
+  if (cap.assets) for (const l of piece.lines) if (l.asset) cap.assets.delete(l.asset).catch(() => {});
+  go('home');
+}
+
+/* ---------- practice ---------- */
+
+const prefs = { mode: 'both', click: true, count: true, board: true, ...local.get('prefs', {}) };
+const keep = () => local.set('prefs', prefs);
+
+function vPractice(piece) {
+  const { secs, ms: all } = look(piece), prog = progOf(piece), pr = ui.pr;
+  pr.i = Math.min(pr.i, secs.length - 1);
+  const sec = secs[pr.i], isSec = pr.kind === 'sec', isJoin = pr.kind === 'join' && pr.i > 0, run = !isSec && !isJoin;
+  const ms = isSec ? sec.ms : isJoin ? [...secs[pr.i - 1].ms, ...sec.ms] : all;
+  const flat = ms.flatMap((m) => m.slices.map((s) => ({ m, s })));
+  const st = isSec ? stage(prog, sec) : 4, skip = (k) => (k === 2 && !sec.multi ? 3 : k);
+  let step = isSec ? skip(pr.step ?? Math.min(st, 4)) : isJoin ? 4 : 0;
+  let pct = isJoin ? prog.jp?.[sec.id] || 70 : run ? 100 : 0, clean = 0, at = -1, part = 'all', msg = '', score;
+  const top = Math.min(...ms.flatMap((m) => m.voices.map((v) => v.vi))), quiet = (vi) => (part === 'mel' ? vi !== top : part === 'bass' ? vi === top : false);
+
+  const say = h('p', { class: 'say', 'aria-live': 'polite' }), steps = h('div', { class: 'steps' }), sheet = h('div', { class: 'sheet' }), act = h('div', { class: 'row' }), board = h('div', { id: 'board', hidden: !prefs.board });
+  const strip = h('div', {}), range = S.fretRange(ms);
+  const playB = btn('', toggle, 'go play'), tempo = h('div', { id: 'tempo', 'aria-live': 'off' });
+  const clickB = btn('Click', () => { prefs.click = !prefs.click; keep(); clickB.setAttribute('aria-pressed', prefs.click); }, 'tog', { 'aria-pressed': String(prefs.click) });
+  const countB = btn('Count-in', () => { prefs.count = !prefs.count; keep(); countB.setAttribute('aria-pressed', prefs.count); if (player.playing) { toggle(); toggle(); } }, 'tog', { 'aria-pressed': String(prefs.count) });
+  const bar = h('div', { id: 'bar' }, h('div', { class: 'in' }, board, act, h('div', { class: 'row' }, playB, btn('−', () => speed(-5), 'pm', { 'aria-label': 'Slower' }), tempo, btn('+', () => speed(5), 'pm', { 'aria-label': 'Faster' }), clickB, countB)));
+  const move = (d) => { const i = pr.i + d; if (secs[i]) { player.stop(); ui.pr = { id: piece.id, kind: 'sec', i }; render(); scrollTo(0, 0); } };
+  const photo = [...new Set(ms.map((m) => m.li))].filter((li) => stripSrc(piece, li));
+
+  $('main').append(h('section', { class: 'wrap', style: 'padding-block:12px 20px' },
+    h('div', { class: 'row', style: 'flex-wrap:nowrap' }, h('h2', { class: 'grow' }, isSec ? sec.name : isJoin ? 'Join ' + M.spanName(ms).toLowerCase() : 'Whole piece'),
+      isSec && btn('‹', () => move(-1), 'pm', { 'aria-label': 'Previous section', disabled: pr.i === 0 }), isSec && btn('›', () => move(1), 'pm', { 'aria-label': 'Next section', disabled: pr.i === secs.length - 1 })),
+    isSec && steps, say,
+    h('div', { class: 'row', style: 'margin-block:10px 6px' }, seg([['both', 'Both'], ['staff', 'Notation'], ['tab', 'Tab']], prefs.mode, (v) => { prefs.mode = v; keep(); draw(); }, 'Show'),
+      photo.length > 0 && btn('Photo', (e) => { const on = !strip.childElementCount; e.target.setAttribute('aria-pressed', on); strip.replaceChildren(...(on ? photo.map((li) => h('div', { class: 'strip', style: 'margin-bottom:8px' }, h('img', { src: stripSrc(piece, li), alt: 'Photo of the score' }))) : [])); }, 'tog', { 'aria-pressed': 'false' }),
+      btn('Fretboard', (e) => { prefs.board = !prefs.board; keep(); board.hidden = !prefs.board; e.target.setAttribute('aria-pressed', prefs.board); show(); }, 'tog', { 'aria-pressed': String(prefs.board) })),
+    strip, sheet,
+    h('p', { style: 'margin-top:6px' }, btn('Something wrong? Correct a note', () => { ui.jump = ms[0].li; go('check', piece.id); }, 'txt small')),
+    coach(piece, sec, ms, () => Math.round((piece.tempo * pct) / 100))), bar);
+
+  const TEXT = [
+    'Play it at full tempo and follow the score. Listen for where the melody goes and which notes keep ringing.',
+    `Place one note at a time, without rhythm. Filled dots are now, dashed ones are next.${isSec && sec.why[0] !== 'stays in one position' ? ' Look out for: ' + sec.why.join(', ') + '.' : ''}`,
+    'Loop the melody alone, then the bass alone. Then play one while you hear the other.',
+    'Loop at half tempo with the click. Three clean passes in a row and you move on.',
+    isJoin ? 'Play both sections without stopping at the join. Clean passes bring it up to tempo.' : st >= 5 ? 'One clean pass at full tempo keeps it fresh. After a slip, it comes back sooner.' : 'Every clean pass adds 10%. After a slip, take 10% off and try again.',
+  ];
+  const BASE = [100, 50, 60, 50, 0];
+
+  function setStep(k, note = '') {
+    player.stop();
+    step = skip(k); clean = 0; at = -1; part = 'all'; msg = note;
+    if (isSec) pct = step === 4 ? (st >= 5 ? 100 : rec(prog, sec).p || 60) : BASE[step];
+    pr.step = step;
+    paint(); draw(); show();
+  }
+  function finish(k) { // step k done
+    if (isSec && stage(prog, sec) < k + 1) mark(piece, sec, { s: k + 1 });
+    if (k === 1 && !sec.multi && stage(prog, sec) < 3) mark(piece, sec, { s: 3 });
+    setStep(k + 1);
+    scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  function rate(ok) {
+    if (step === 3) {
+      clean = ok ? clean + 1 : 0;
+      msg = ok ? '' : pct > 40 ? 'Slow it down until it stops slipping, then count to three again.' : 'Isolate the two notes around the slip, then loop again.';
+      if (clean >= 3) return finish(3);
+      return paint();
+    }
+    const was = pct;
+    if (ok && pct >= 100) return done();
+    pct = Math.max(40, Math.min(100, pct + (ok ? 10 : -10)));
+    if (isJoin) { prog.jp = { ...prog.jp, [sec.id]: pct }; save(prog); }
+    else if (isSec) mark(piece, sec, stage(prog, sec) >= 5 && !ok ? { s: 4, p: pct, i: 1 } : { p: pct });
+    player.setTempo((piece.tempo * pct) / 100);
+    msg = ok ? (pct === 100 ? 'Full tempo. One clean pass and it is learned.' : '') : was === pct ? 'Go back to the slow step for a few passes.' : '';
+    paint();
+  }
+  function done() {
+    player.stop();
+    if (isJoin) { prog.j[sec.id] = 1; prog.last = Date.now(); save(prog); }
+    else { const i = st >= 5 ? Math.min(60, Math.round((rec(prog, sec).i || 1) * 2.2)) : 1; mark(piece, sec, { s: 5, p: 100, i, d: day(i) }); }
+    const next = tasks(piece).find((t) => !(t.kind === pr.kind && t.i === pr.i));
+    say.textContent = isJoin ? 'Joined. These sections now count as one stretch.' : `Learned. It comes back for a refresh ${dayName(rec(prog, sec).d)}.`;
+    if (isSec) marks();
+    act.replaceChildren(h('button', { type: 'button', class: 'grow', onclick: () => go('piece', piece.id) }, 'Back to the piece'), next ? h('button', { type: 'button', class: 'go grow', onclick: () => { ui.pr = { id: piece.id, kind: next.kind, i: next.i }; render(); scrollTo(0, 0); } }, next.name) : '');
+  }
+  function marks() {
+    const s = stage(prog, sec);
+    steps.replaceChildren(...STEPS.map((n, k) => (k === 2 && !sec.multi ? null : h('button', { type: 'button', class: s > k ? 'did' : '', 'aria-current': k === step ? 'step' : null, onclick: () => setStep(k) }, n))).filter(Boolean));
+  }
+  function paint() {
+    say.textContent = msg || (run ? 'Play through, or use it as an accompanist. Repeats are written out once.' : TEXT[step]);
+    if (isSec) marks();
+    tempo.replaceChildren(h('b', {}, `${Math.round((piece.tempo * pct) / 100)}`), `${pct}%`);
+    playB.setAttribute('aria-label', player.playing ? 'Stop' : 'Play');
+    playB.replaceChildren(S.svg('svg', { width: 22, height: 22, viewBox: '0 0 22 22', fill: 'currentColor' }, S.svg('path', { d: player.playing ? 'M4 4h14v14H4z' : 'M5 2.5 19 11 5 19.5z' })));
+    const wide = (t, f, c = '', at) => btn(t, f, c + ' grow', at);
+    const a = [];
+    if (isSec && step === 0) a.push(wide('I know how it goes', () => finish(0)));
+    if (isSec && step === 1) a.push(btn('Back', () => walk(-1), '', { disabled: at <= 0 }), at >= flat.length - 1 ? wide('All notes found', () => finish(1), 'go') : wide(at < 0 ? 'First note' : `Next note (${at + 1} of ${flat.length})`, () => walk(1), 'go'));
+    if (isSec && step === 2) a.push(seg([['mel', 'Melody'], ['bass', 'Bass'], ['all', 'Both']], part, (v) => { part = v; draw(); paint(); if (at >= 0) show(); }, 'Voices'), wide('Both are secure', () => finish(2)));
+    if (step === 3) a.push(h('span', { class: 'dots', role: 'img', 'aria-label': `${clean} of 3 clean passes` }, [0, 1, 2].map((i) => h('i', { class: i < clean ? 'f' : '' }))));
+    if (step >= 3) a.push(wide('Slip', () => rate(false)), wide('Clean', () => rate(true), 'go'));
+    act.replaceChildren(...a);
+    act.hidden = !a.length;
+  }
+  function draw() { score = S.drawScore(sheet, ms, { mode: prefs.mode, quiet }); score.row = follow; if (at >= 0) score.cursor(flat[at].m, flat[at].s); }
+  function follow(_, y, height) {
+    const r = sheet.getBoundingClientRect(), a = r.top + y, b = a + height, floor = getComputedStyle(bar).position === 'sticky' ? bar.getBoundingClientRect().top : innerHeight;
+    if (b > floor || a < 4) scrollBy({ top: b - floor > a - 60 && b > floor ? Math.min(a - 60, b - floor + 10) : a - 60, behavior: 'smooth' });
+  }
+  function show() {
+    if (!prefs.board) return;
+    const c = flat[at], n = flat[at + 1] || (player.playing ? flat[0] : null), f = (s) => s && { ...s, notes: s.notes.filter((q) => !quiet(q.vi)) };
+    S.drawBoard(board, range, f(c?.s), at < 0 ? f(flat[0]?.s) : f(n?.s));
+  }
+  function walk(d) {
+    player.stop();
+    at = Math.max(0, Math.min(flat.length - 1, at + d));
+    const { m, s } = flat[at];
+    for (const n of s.notes) if (!n.heldOver) A.pluck(n.midi, null, 1.4, 0.5);
+    score.cursor(m, s); show(); paint();
+  }
+  function speed(d) { pct = Math.max(25, Math.min(130, pct + d)); player.setTempo((piece.tempo * pct) / 100); if (isSec && step === 4 && st < 5) mark(piece, sec, { p: Math.min(100, pct) }); paint(); }
+  function toggle() {
+    if (player.playing) { player.stop(); paint(); return; }
+    const loop = step >= 2 && !run;
+    const ok = player.start({
+      ms, bpm: (piece.tempo * pct) / 100, loop, count: prefs.count, countEvery: prefs.count && loop, click: () => prefs.click, voices: (vi) => !quiet(vi),
+      onCount: (n) => { tempo.replaceChildren(h('b', {}, n), 'count-in'); },
+      onSlice: (m, s) => { if (at < 0 || flat[at].s !== s) at = flat.findIndex((x) => x.s === s); score.cursor(m, s); show(); if (tempo.textContent.endsWith('in')) tempo.replaceChildren(h('b', {}, `${Math.round((piece.tempo * pct) / 100)}`), `${pct}%`); },
+      onEnd: () => { at = -1; score.cursor(); show(); paint(); },
+    });
+    if (!ok) say.textContent = 'This browser can’t play sound here.';
+    paint();
+  }
+
+  const key = (e) => { // also what Bluetooth page-turn pedals send
+    if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || e.metaKey || e.ctrlKey) return;
+    const fwd = ['ArrowRight', 'PageDown'].includes(e.key), rev = ['ArrowLeft', 'PageUp'].includes(e.key);
+    if (e.key === ' ') { if (e.target.matches('button:focus-visible')) return; e.preventDefault(); toggle(); }
+    else if (fwd || rev) {
+      if (step === 1 && isSec) { e.preventDefault(); at >= flat.length - 1 && fwd ? finish(1) : walk(fwd ? 1 : -1); }
+      else if (step >= 3 && act.childElementCount) { e.preventDefault(); rate(fwd); }
+    }
+  };
+  let w = sheet.clientWidth;
+  const ro = new ResizeObserver(() => { if (Math.abs(sheet.clientWidth - w) > 4) { w = sheet.clientWidth; draw(); show(); } });
+  ro.observe(sheet);
+  addEventListener('keydown', key);
+  cleanup = () => { player.stop(); removeEventListener('keydown', key); ro.disconnect(); };
+  isSec ? setStep(step) : (paint(), draw(), show());
+}
+
+/* ---------- coach ---------- */
+
+function coach(piece, sec, ms, bpm) {
+  if (cap.asked && !cap.sample) return '';
+  const out = h('div', {}), box = h('textarea', { id: 'ask', rows: 2, placeholder: 'How do I prepare the shift in this measure?', 'aria-label': 'Your question' }), id = sec ? ms[0].id + '-' + ms.at(-1).id : 'all';
+  let ctl = null;
+  const show = (a) => h('div', { class: 'ans' }, h('b', {}, a.q), h('span', {}, a.a));
+  const past = () => (piece.notes?.[id] || []);
+  past().forEach((a) => out.append(show(a)));
+  const ask = async (q) => {
+    if (!q.trim() || ctl) return;
+    if (!cap.sample) { out.prepend(h('p', { class: 'flag' }, 'Claude isn’t ready yet. Try again in a moment.')); return; }
+    ctl = new AbortController();
+    const text = h('span', {}, 'Thinking…'), stop = btn('Stop', () => ctl?.abort(), 'txt small'), e = h('div', { class: 'ans' }, h('b', {}, q), text, ' ', stop);
+    out.prepend(e);
+    try {
+      const { text: a } = await cap.sample(coachPrompt({ piece, ms, bpm: bpm(), q, past: past().slice(0, 3), tuning: M.TUNINGS[piece.tuning].name }), { signal: ctl.signal, cache: false, onText: ({ text: t }) => { text.textContent = t; } });
+      text.textContent = a;
+      piece.notes = { ...piece.notes, [id]: [{ q, a: a.slice(0, 2500) }, ...past()].slice(0, 6) };
+      save(piece);
+      if (box.value.trim() === q) box.value = '';
+    } catch (err) {
+      if (err?.text) text.textContent = err.text;
+      else if (err?.code === 'cancelled') e.remove();
+      else text.textContent = { not_granted: 'Claude wasn’t allowed to answer here.', rate_limited: 'Claude’s limit was reached. Try again later.' }[err?.code] || 'No answer came back. Try again.';
+    }
+    ctl = null; stop.remove();
+  };
+  return h('div', { style: 'margin-top:26px' }, h('h3', {}, 'Ask the coach'),
+    h('div', { class: 'row', style: 'margin-block:10px' }, ['What is hard here?', 'Suggest a right-hand fingering', 'How should it sound?', 'Help me memorize it'].map((q) => btn(q, () => ask(q)))),
+    h('div', { class: 'row', style: 'flex-wrap:nowrap;align-items:end' }, box, btn('Ask', () => ask(box.value.trim()), 'go')), out);
+}
+
+/* ---------- start ---------- */
+
+const start = (d) => { if (d?.pr) ui.pr = d.pr; connect(); route(); };
+window.claude?.hot?.snapshot?.(() => ({ pr: ui.pr }));
+if (window.claude?.hot?.ready) window.claude.hot.ready(start); else start(window.claude?.hot?.data ?? {});

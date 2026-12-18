@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Guitar practice stand</title>
+<meta name="claude:search" content="A practice coach for classical guitar. Photograph a short score, have it read into notation and tab, fix any misread notes, then learn it in small sections: listen, find the notes on a fretboard, separate the voices, loop slowly and build up to tempo. Progress fills in as a colored soundhole rosette. Also: sheet music to tab, score scanner, slow-down looper.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=Sansita:wght@700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#171310);--ink:light-dark(#1d1815,#f5ece1);--mut:light-dark(#655a51,#b5a89a);--line:light-dark(#ddd6ce,#3b322b);--soft:light-dark(#f2efec,#241d18);
+--field:light-dark(#eaae3d,#6a440f);--fink:light-dark(#1d1815,#fff1d8);--fdim:light-dark(#d4962a,#83571b);
+--acc:light-dark(#2340c9,#a3b3ff);--aink:light-dark(#ffffff,#131a44);--red:light-dark(#c03a22,#ff9a80);--staff:light-dark(#9a8f85,#75685c);
+--m0:light-dark(#2340c9,#8ea2ff);--m1:light-dark(#ffffff,#fff1d8);--m2:light-dark(#c03a22,#e8694e);--m3:light-dark(#1d1815,#171310)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Figtree,system-ui,sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent}
+h1,h2,h3{font-family:Sansita,Georgia,serif;font-weight:700;line-height:1.08;margin:0}
+h1{font-size:clamp(32px,6.5vw,50px)}h2{font-size:25px}h3{font-size:19px}p{margin:0}
+button,input,select,textarea{font:inherit;color:inherit}
+button{min-height:44px;padding:8px 16px;border:1.5px solid var(--line);border-radius:10px;background:var(--bg);font-weight:600;cursor:pointer;touch-action:manipulation}
+button:disabled{opacity:.45;cursor:default}
+button.go{background:var(--acc);color:var(--aink);border-color:var(--acc)}
+button.plain{border-color:transparent;background:none;padding-inline:8px}
+button.txt{border:0;background:none;padding:0 2px;color:var(--acc);text-decoration:underline;text-underline-offset:3px}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+input,select,textarea{min-height:44px;padding:8px 12px;border:1.5px solid var(--line);border-radius:10px;background:var(--bg);width:100%}
+label{display:grid;gap:4px;font-size:14px;font-weight:600}select{height:47px}label input,label select{font-size:16px;font-weight:400}
+.wrap{max-width:1000px;margin:auto;padding-inline:16px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.grow{flex:1}
+.mut{color:var(--mut)}.small{font-size:14px}
+.seg{display:inline-flex;border:1.5px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{border:0;border-radius:0;padding:6px 12px;font-size:15px;background:none}.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+button[aria-pressed=true].tog{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+claude-header{display:flex;align-items:center;gap:8px;min-height:56px;padding:4px max(8px,env(safe-area-inset-left,0px));--claude-color:var(--ink);--claude-background:transparent}
+body[data-v=home] claude-header,body[data-v=piece] claude-header,body:not([data-v]) claude-header{background:var(--field);color:var(--fink);--claude-color:var(--fink)}
+#head{display:flex;align-items:center;gap:4px;flex:1}
+#head strong{font:700 18px/1.15 Sansita,Georgia,serif;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+</style>
+</head>
+<body>
+<claude-header><div id="head"><button class="plain" id="back" hidden aria-label="Back"><svg width="22" height="22" viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4 7 11l7 7"/></svg></button><strong id="where"></strong></div></claude-header>
+
+<main id="home">
+<style>
+#hero{background:var(--field);color:var(--fink);overflow:hidden;position:relative}
+#hero .wrap{display:grid;gap:18px;padding-block:0 26px}
+#art{height:min(50vw,270px);position:relative;margin-inline:-16px;overflow:hidden}#art+div{position:relative}
+#art svg.g{position:absolute;left:50%;top:50%;width:max(1100px,100vw);height:auto;overflow:visible;transform:translate(-50%,-50%)}
+#hero p{font-size:17px;max-width:34em}
+#hero button{background:var(--fink);color:var(--field);border-color:var(--fink)}#hero button+button{background:none;color:var(--fink)}
+@media(min-width:900px){#hero p{max-width:24em}#hero .wrap{grid-template-columns:minmax(0,10fr) minmax(0,11fr);gap:90px;align-items:center;min-height:420px;padding-block:40px}#art{order:2;height:100%;margin:0;overflow:visible}#art svg.g{left:max(62%,420px);width:1060px;transform:translate(-50%,-50%) scaleX(-1)}#art+div{z-index:1}}
+#list{display:grid;gap:0;margin-top:8px}
+.piece{display:grid;grid-template-columns:84px 1fr;gap:14px;align-items:center;text-align:start;border:0;border-bottom:1.5px solid var(--line);border-radius:0;padding:14px 0;font-weight:400;width:100%}
+.piece b{font:700 20px/1.15 Sansita,Georgia,serif;display:block}
+</style>
+<section id="hero"><div class="wrap">
+  <div id="art" aria-hidden="true"></div>
+  <div>
+    <h1>Guitar practice stand</h1>
+    <p style="margin:12px 0 18px">Photograph a score of up to three pages. It is read into notation and tab, cut into short sections, and you learn them one step at a time.</p>
+    <div class="row"><button id="shoot">Take a photo</button><button id="choose">Choose images</button></div>
+    <p class="small" id="noread" style="margin-top:12px" hidden></p>
+  </div>
+</div></section>
+<section class="wrap" style="padding-block:26px 60px"><h2>Your pieces</h2><p class="mut small" id="saved" style="margin-top:4px"></p><div id="list"></div></section>
+</main>
+
+<style>
+#main>section{padding-block:20px}
+/* scan */
+.page{position:relative;touch-action:pan-y;user-select:none;-webkit-user-select:none;margin-block:12px 28px;background:var(--soft)}
+.page img{display:block;width:100%}
+.band{position:absolute;left:0;right:0;border:2px solid #2340c9;background:rgba(35,64,201,.1)}
+.band i{position:absolute;left:50%;width:120px;height:34px;margin-left:-60px;touch-action:none;cursor:ns-resize;display:grid;place-items:center}
+.band i::after{content:"";width:46px;height:8px;border-radius:9px;background:#2340c9;box-shadow:0 0 0 2px #fff}
+.band i.a{top:-18px}.band i.z{bottom:-18px}
+.band button{position:absolute;right:4px;top:50%;transform:translateY(-50%);min-height:36px;padding:2px 10px;font-size:14px;background:#fff;color:#1d1815;border-color:#2340c9}
+.band b{position:absolute;left:4px;top:50%;transform:translateY(-50%);background:#2340c9;color:#fff;border-radius:7px;padding:2px 8px;font-size:14px}
+/* score */
+.sheet{color:var(--ink);overflow-x:auto;position:relative}.sheet svg{display:block}
+.sheet text{font-family:Figtree,sans-serif}
+.mno{font-size:11px;fill:var(--mut)}.pos{font-size:13px;font-weight:700;fill:currentColor}.tabc{font-size:14px;font-weight:700;fill:var(--mut)}
+.fret{font-size:13px;font-weight:700;text-anchor:middle;fill:currentColor}.fret.on{fill:var(--aink)}.tbg{fill:var(--bg)}.tsel{fill:var(--acc)}.gr{font-size:9px;fill:currentColor}
+.rh{font-size:12px;font-style:italic;text-anchor:middle;fill:var(--mut)}.hit{fill:transparent;cursor:pointer}
+.cur{fill:var(--acc);opacity:.2}.sel{fill:var(--acc);opacity:.35}.mhit{fill:transparent;cursor:pointer}.mhit.on{fill:var(--soft)}
+/* strip */
+.strip{overflow-x:auto;background:#fff;border-radius:6px}.strip img{display:block;height:150px;max-width:none}
+/* check */
+.ln{border-top:1.5px solid var(--line);padding-block:16px 20px}
+.flag{color:var(--red);font-size:15px}.flag button{min-height:32px;color:inherit}
+#edit{position:sticky;bottom:0;background:var(--bg);border-top:2px solid var(--ink);padding:10px max(12px,env(safe-area-inset-left,0px)) max(10px,env(safe-area-inset-bottom,0px));z-index:5}
+#edit .in{max-width:1000px;margin:auto;display:grid;gap:8px}
+#edit .scroll{display:flex;gap:6px;overflow-x:auto;padding-block:2px}#edit .scroll button{flex:none;padding:6px 12px;min-width:44px}
+#edit .scroll span{align-self:center;flex:none;font-size:14px;color:var(--mut);padding-left:6px}
+/* piece */
+.field{background:var(--field);color:var(--fink)}
+.field .wrap{display:grid;gap:20px;justify-items:center}
+.rosbox{position:relative;width:min(100%,400px)}
+.ros{display:block;width:100%;height:auto}
+.ros .purf{fill:none;stroke:var(--fink);stroke-width:1.4}.ros .hole{fill:light-dark(#1d1815,#171310)}
+.ros .off{fill:var(--fdim)}.ros .t0{fill:var(--m0)}.ros .t1{fill:var(--m1)}.ros .t2{fill:var(--m2)}.ros .t3{fill:var(--m3)}
+.ros .whit{fill:transparent;cursor:pointer}.ros .cw .whit{stroke:var(--fink);stroke-width:3}.ros .whit:hover{fill:rgba(255,255,255,.14)}
+.mid{position:absolute;inset:29.5%;display:grid;place-content:center;justify-items:center;text-align:center;color:#fff6e6;gap:6px;pointer-events:none}
+.mid span{font-size:14px;line-height:1.2}.mid button{pointer-events:auto;background:#fff6e6;color:#1d1815;border-color:#fff6e6;min-height:42px;padding:6px 20px}
+.task{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;text-align:start;background:none;border:0;border-bottom:1.5px solid color-mix(in srgb,currentColor 28%,transparent);border-radius:0;padding:12px 0;font-weight:400}
+.task b{display:block}.task:last-child{border-bottom:0}.task svg{flex:none}
+@media(min-width:860px){.field .wrap{grid-template-columns:420px 1fr;align-items:center}}
+.set{display:grid;align-items:end;gap:14px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+/* practice */
+.steps{display:flex;gap:4px;margin-block:10px 12px}
+.steps button{flex:1;padding:6px 2px;font-size:14px;border:0;border-radius:0;background:none;border-top:5px solid var(--line);min-height:44px}
+.steps button.did{border-top-color:var(--acc)}.steps button[aria-current=step]{border-top-color:var(--ink);box-shadow:inset 0 -2px var(--ink)}
+.say{font-size:17px;min-height:3em;max-width:62ch}
+.neck{fill:light-dark(#f2dfba,#3a2813)}.wire{stroke:var(--mut);stroke-width:1.4}.nut{stroke:var(--ink);stroke-width:5}.str{stroke:var(--ink);opacity:.7}
+.fno{font-size:12px;text-anchor:middle;fill:var(--mut)}.fno.mark{font-weight:700;fill:var(--ink)}
+.nw{fill:var(--acc)}.nwt{fill:var(--aink);font-size:13px;font-weight:700;text-anchor:middle}.hd{fill:light-dark(#8a7a6b,#a39382)}.hdt{fill:var(--bg);font-size:12px;font-weight:700;text-anchor:middle}
+.nx{fill:none;stroke:var(--acc);stroke-width:2;stroke-dasharray:3 3}
+#board{margin-top:6px}#board svg{display:block;width:100%;height:auto}
+#bar{position:sticky;bottom:0;background:var(--bg);border-top:1.5px solid var(--line);padding:10px 12px max(10px,env(safe-area-inset-bottom,0px));z-index:5}
+#bar .in{max-width:1000px;margin:auto;display:grid;gap:8px}
+#bar .row{flex-wrap:nowrap}#bar .play{width:58px;height:52px;padding:0;display:grid;place-items:center;flex:none}
+#bar .pm{width:44px;padding:0;flex:none;font-size:20px}#tempo{text-align:center;line-height:1.15;flex:1;font-size:14px}#tempo b{font-size:19px;display:block}
+#bar .tog{padding:6px 11px;font-size:14px;flex:none}
+@media(min-width:860px){#bar .in:not(:has(#board[hidden])){grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:24px}#board{grid-row:1/3;margin:0}#board+.row{align-self:end}#board+[hidden]+.row{grid-row:1/3;align-self:center}}
+@media(max-height:520px){#bar{position:static}}
+.dots{display:inline-flex;gap:5px;vertical-align:middle}.dots i{width:13px;height:13px;border-radius:50%;border:2px solid var(--acc)}.dots i.f{background:var(--acc)}
+.ans{white-space:pre-wrap;border-top:1.5px solid var(--line);padding-block:12px;max-width:66ch}.ans b{display:block}
+.note{background:var(--soft);border-radius:10px;padding:12px 14px}
+</style>
+<main id="main" hidden></main>
+<input type="file" id="cam" accept="image/*" capture="environment" hidden>
+<input type="file" id="pick" accept="image/*" multiple hidden>
+<script src="vexflow.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
