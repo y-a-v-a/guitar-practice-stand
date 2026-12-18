@@ -27,21 +27,23 @@ The dev server cannot read real photos: `sample` exists only inside the artifact
 
 No framework, plain ES modules in `site/`:
 
-- `music.js`: token text to events, accidentals, meter checks, string and finger choice (beam search), practice sections. Pure, no DOM.
+- `music.js`: token text to events, accidentals, meter checks, string and finger choice (beam search), practice sections, repeat order (`unroll`). Pure, no DOM.
 - `prompts.js`: everything Claude is asked. Tune the reading here.
 - `scan.js`: straightens the photo, finds staves, cuts and cleans one strip per line.
 - `score.js`: notation (VexFlow) with tab, fretboard, rosette.
-- `audio.js`: Karplus-Strong string and the loop scheduler.
+- `audio.js`: Karplus-Strong string and the loop scheduler. Ties and slurs are marked in pure passes (`joinTies`, `markSlurs`); `strikes` says what a slice sounds like.
 - `app.js`: storage, routing, views.
 - `vexflow.js`: vendored, vexflow 4.2.5 `build/cjs/vexflow-bravura.js`. Don't edit.
 
 ### Token text
 
-The source of truth for a measure is one string per voice, for example `E5:8 C5+G4:4. r:8 F#4@3=2:16t`. Pitch is as written (guitar sounds an octave lower), then `:length`. `@` string, `=` finger, `!` right hand, `_` tie, `^` slur, `~` grace, `s` invisible rest. Claude reports only printed accidentals; `music.js` applies the key and carries them. Tab is never read by Claude, always computed, so pitch and fret can't disagree.
+The source of truth for a measure is one string per voice, for example `E5:8 C5+G4:4. r:8 F#4@3=2:16t`. Pitch is as written (guitar sounds an octave lower), then `:length`. `@` string, `=` finger, `!` right hand, `_` tie, `^` slur, `~` grace, `s` invisible rest. Claude reports only printed accidentals; `music.js` applies the key and carries them. Tab is never read by Claude, always computed, so pitch and fret can't disagree. A `^` note leads into a left-hand slur: the next note in that voice sounds softer and stops the one before.
+
+Measures may carry `bar` (`|:`, `:|`, `:|:`, `|:|`, `||`, `|]`) and `end` (1 or 2). Only the whole-piece run plays repeats twice; sections and joins play as written. The Player times measures one after another, so a list from `unroll` plays in order while slices stay shared with the drawn score.
 
 ### Data
 
-Per viewer, in `data/users/<id>/`: `piece-<id>` (lines, measures, settings, coach notes) and `prog-<id>` (step, tempo and refresh date per measure). Progress is keyed by measure, so changing the section length keeps it. Photo strips are in `assets`. Without `db` it falls back to localStorage. Saved data must keep loading after a change: keep keys and ids, or convert them.
+Per viewer, in `data/users/<id>/`: `piece-<id>` (lines, measures, settings, coach notes; optional `capo` 1–9, absent means none) and `prog-<id>` (step, tempo and refresh date per measure). Progress is keyed by measure, so changing the section length keeps it. Photo strips are in `assets`. Without `db` it falls back to localStorage. Saved data must keep loading after a change: keep keys and ids, or convert them.
 
 ## Platform limits
 
@@ -55,4 +57,6 @@ Per viewer, in `data/users/<id>/`: `piece-<id>` (lines, measures, settings, coac
 2. Saving, photo upload and the camera button inside the live artifact on a phone.
 3. Fingering on dense polyphonic pieces. Only simple textures were tried.
 
-Known gaps: repeats are drawn but not played twice, no capo, slurs are drawn but every note is plucked, no export (MusicXML would be the useful one).
+Capo: the score is read as written, tab frets count from the capo, fewer frets are left above it (`FRETS - capo`), and playback sounds `capo` semitones higher.
+
+Known gaps: no D.C./D.S./coda, tab doesn't keep a slur on one string, the capo isn't read from the photo, no export (MusicXML would be the useful one).

@@ -58,12 +58,12 @@ function string(midi) {
   return buf;
 }
 
-export function pluck(midi, at, secs = 1.5, level = 0.5) {
+export function pluck(midi, at, secs = 1.5, level = 0.5, fall = 0.09) {
   if (!wake()) return;
   const t = Math.max(ctx.currentTime, at ?? 0), s = ctx.createBufferSource(), g = ctx.createGain();
   s.buffer = string(midi);
   g.gain.value = level;
-  g.gain.setTargetAtTime(0, t + secs, 0.09);
+  g.gain.setTargetAtTime(0, t + secs, fall);
   s.connect(g).connect(bus);
   s.start(t);
   s.stop(t + secs + 0.8);
@@ -85,20 +85,22 @@ export class Player {
   playing = false;
   bpm = 60;
 
-  // o: {ms (measures), bpm, loop, count, countEvery, click, voices(vi)->bool, onSlice, onPass, onEnd, onCount}
+  // o: {ms (measures in playing order, see unroll), bpm, shift (capo), loop, count, countEvery, click, voices(vi)->bool, onSlice, onPass, onEnd, onCount}
   start(o) {
     this.stop();
     if (!wake()) return false;
     this.o = o;
     this.bpm = o.bpm;
     this.beat = o.ms[0].met.beat;
-    const base = o.ms[0].at, ev = [];
+    const ev = [];
+    let at = 0; // measures follow each other, so a repeated one comes again later
     for (const m of o.ms) {
-      for (const s of m.slices) ev.push({ t: m.at - base + s.t, s, m });
-      for (let b = 0; b < m.len - 1; b += m.met.beat) ev.push({ t: m.at - base + b, click: true, accent: b === 0 && !m.pickup });
+      for (const s of m.slices) ev.push({ t: at + s.t, s, m });
+      for (let b = 0; b < m.len - 1; b += m.met.beat) ev.push({ t: at + b, click: true, accent: b === 0 && !m.pickup });
+      at += m.len;
     }
     ev.sort((a, b) => a.t - b.t);
-    this.len = o.ms.reduce((a, m) => a + m.len, 0);
+    this.len = at;
     this.ev = ev;
     const met = o.ms[0].met, n = Math.max(2, Math.round(met.len / met.beat));
     this.pre = Array.from({ length: n }, (_, i) => ({ t: i * met.beat, click: true, accent: i === 0, force: true, count: i + 1 }));
@@ -164,16 +166,7 @@ export class Player {
   }
 
   #sound(s, at) {
-    const done = new Set(), o = this.o;
-    for (const ev of s.evs) {
-      if (o.voices && !o.voices(ev.vi)) continue;
-      ev.graces.forEach((g, i) => g.notes.forEach((n) => this.#keep(pluck(n.midi, at - 0.07 * (ev.graces.length - i), 0.1, 0.35))));
-      for (const n of ev.notes) {
-        if (done.has(n.midi) || n.heldOver) continue;
-        done.add(n.midi);
-        this.#keep(pluck(n.midi, at, Math.max(0.25, (n.ring || n.dur) / this.#rate()), ev.vi ? 0.5 : 0.62));
-      }
-    }
+    for (const x of strikes(s, { voices: this.o.voices, shift: this.o.shift, rate: this.#rate() })) this.#keep(pluck(x.midi, at + x.dt, x.secs, x.level, x.fall));
   }
 
   #keep(src) { if (src) { this.#live.add(src); src.onended = () => this.#live.delete(src); } }
@@ -189,6 +182,22 @@ export class Player {
   }
 }
 
+// What one slice sounds like: [{midi, dt (s), secs, level, fall}]. shift = capo; rate = ticks per second.
+export function strikes(s, { voices, shift = 0, rate }) {
+  const out = [], done = new Set();
+  for (const ev of s.evs) {
+    if (voices && !voices(ev.vi)) continue;
+    ev.graces.forEach((g, i) => g.notes.forEach((n) => out.push({ midi: n.midi + shift, dt: -0.07 * (ev.graces.length - i), secs: 0.1, level: 0.35, fall: 0.09 })));
+    for (const n of ev.notes) {
+      if (done.has(n.midi) || n.heldOver) continue;
+      done.add(n.midi);
+      const ring = (n.ring || n.dur) / rate;
+      out.push({ midi: n.midi + shift, dt: 0, secs: n.cut ? ring : Math.max(0.25, ring), level: (ev.vi ? 0.5 : 0.62) * (n.slurred ? 0.4 : 1), fall: n.cut ? 0.012 : 0.09 });
+    }
+  }
+  return out;
+}
+
 // Ties: the second note is held, not struck again; the first one rings through both.
 export function joinTies(measures) {
   const open = new Map();
@@ -197,6 +206,23 @@ export function joinTies(measures) {
     const k = ev.vi + ':' + n.midi, head = open.get(k), t = m.at + ev.t;
     if (head && Math.abs(head.end - t) < 3) { n.heldOver = true; head.n.ring += n.dur; if (ev.tie) head.end = t + ev.ticks; else open.delete(k); }
     else if (ev.tie) open.set(k, { n, end: t + ev.ticks });
+  }
+  return measures;
+}
+
+// Slurs (^): the next note in that voice is sounded by the left hand, so it is softer and stops the one before. Run after joinTies.
+export function markSlurs(measures) {
+  const last = new Map(); // vi -> {ev, src: [{n, t}]}, src being the notes actually struck
+  for (const m of measures) for (const v of m.voices) for (const ev of v.events) {
+    if (ev.rest) { last.delete(v.vi); continue; }
+    const t = m.at + ev.t, prev = last.get(v.vi);
+    const src = ev.notes.map((n) => (n.heldOver && prev?.src.find((p) => p.n.midi === n.midi)) || { n, t });
+    for (const n of ev.notes) { n.slurred = false; n.cut = false; }
+    if (prev?.ev.slur) {
+      for (const p of prev.src) { p.n.ring = Math.min(p.n.ring ?? p.n.dur, t - p.t); p.n.cut = true; }
+      for (const n of ev.notes) if (!n.heldOver) n.slurred = true;
+    }
+    last.set(v.vi, { ev, src });
   }
   return measures;
 }

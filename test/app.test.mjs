@@ -76,3 +76,31 @@ test('without a host, the example still works and progress stays in the browser'
   await bar('I know how it goes');
   assert.match(await page.evaluate(() => localStorage.getItem('stand.docs')), /"s":1/);
 });
+
+test('the capo is kept with the piece, and the whole piece plays its repeats', async () => {
+  await open('/');
+  await page.waitForSelector('#noread:not([hidden])');
+  const piece = { kind: 'piece', id: 'rep', title: 'Repeat study', composer: '', tempo: 240, tuning: 'std', size: 0, order: 'start', created: 1, lines: [{ state: 'done', key: 0, time: '2/4',
+    measures: [{ v: ['A5:2'], bar: '|:' }, { v: ['B5:2'], end: 1, bar: ':|' }, { v: ['C6:2'], end: 2 }, { v: ['D6:2'] }] }] };
+  await page.evaluate((p) => localStorage.setItem('stand.docs', JSON.stringify({ 'piece-rep': p })), piece);
+  await page.reload();
+  await page.click('.piece:has-text("Repeat study")');
+  assert.equal(await page.inputValue('#s-capo'), '0');
+  await page.selectOption('#s-capo', '2');
+  await page.reload(); // stays on the piece
+  assert.equal(await page.inputValue('#s-capo'), '2');
+  assert.match(await page.evaluate(() => localStorage.getItem('stand.docs')), /"capo":2/);
+
+  await page.click('button:has-text("Play the whole piece")');
+  assert.match(await page.innerText('.say'), /Repeats are played twice/);
+  assert.match(await page.innerText('#board'), /Capo 2/);
+  await page.evaluate(() => { // what the fretboard shows, slice by slice
+    window.seen = [];
+    new MutationObserver(() => window.seen.push(document.querySelector('#board svg')?.getAttribute('aria-label') || '')).observe(document.querySelector('#board'), { childList: true });
+  });
+  await page.click('#bar button.play');
+  await page.waitForFunction(() => window.seen.some((l) => l.includes('string')) && window.seen.at(-1).endsWith('no notes'), null, { timeout: 15000 });
+  const played = (await page.evaluate(() => window.seen)).filter((l) => l.includes('string')).map((l) => l.split('Left hand:')[1].match(/fret (\d+)/)[1]).filter((f, i, a) => f !== a[i - 1]);
+  assert.deepEqual(played, ['5', '7', '5', '8', '10']); // A B A C D, frets counted from the capo
+  assert.deepEqual(errors, []);
+});

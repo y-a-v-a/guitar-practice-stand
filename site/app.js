@@ -128,10 +128,10 @@ function offline() {
 
 const memo = new Map();
 function look(piece) {
-  const key = JSON.stringify([piece.lines.map((l) => (l.measures ? [l.key, l.time, l.measures] : 0)), piece.tuning, piece.size]);
+  const capo = M.capoOf(piece), key = JSON.stringify([piece.lines.map((l) => (l.measures ? [l.key, l.time, l.measures] : 0)), piece.tuning, piece.size, capo]);
   const old = memo.get(piece.id);
   if (old?.key === key) return old;
-  const ms = A.joinTies(M.assignTab(M.resolve(piece.lines, piece.tuning), piece.tuning));
+  const ms = A.markSlurs(A.joinTies(M.assignTab(M.resolve(piece.lines, piece.tuning, capo), piece.tuning, capo)));
   const val = { key, ms, secs: M.sections(ms, piece.size) };
   memo.set(piece.id, val);
   return val;
@@ -460,7 +460,7 @@ function vCheck(piece) {
     if (was === li) return;
     live = li;
     cells[li].querySelector('.row button').textContent = 'Stop';
-    player.start({ ms, bpm: piece.tempo * 0.75, loop: false, count: false, click: () => false, onSlice: (m, s) => sheets[li]?.cursor(m, s), onEnd: () => play(li) });
+    player.start({ ms, bpm: piece.tempo * 0.75, shift: M.capoOf(piece), loop: false, count: false, click: () => false, onSlice: (m, s) => sheets[li]?.cursor(m, s), onEnd: () => play(li) });
   };
   lineChanged = (p, li) => { if (p !== piece) return; if (li >= 0) { title.value ||= piece.title; comp.value ||= piece.composer; $('where').textContent = piece.title || 'Untitled piece'; piece.lines.forEach((_, i) => i >= li && (i === li || piece.lines[i].measures) && cell(i)); } head(); };
 
@@ -527,7 +527,7 @@ function vCheck(piece) {
       return;
     }
     const step = (d) => token((t, q) => { const i = 'CDEFGAB'.indexOf(q.step) + d; q.oct += Math.floor(i / 7); q.step = 'CDEFGAB'[(i + 7) % 7]; q.acc = ''; q.string = 0; q.finger = null; });
-    const open = M.TUNINGS[piece.tuning].midi, strings = open.map((o, i) => ({ i: i + 1, f: n.midi - o })).filter((x) => x.f >= 0 && x.f <= 19);
+    const capo = M.capoOf(piece), open = M.TUNINGS[piece.tuning].midi, strings = open.map((o, i) => ({ i: i + 1, f: n.midi - o })).filter((x) => x.f >= 0 && x.f <= M.FRETS - capo);
     const tog = (label, on, fn, al) => btn(label, fn, 'tog', { 'aria-pressed': String(on), 'aria-label': al });
     edit.replaceChildren(h('div', { class: 'in' }, bar(`Measure ${m.no || 'pickup'}, ${M.pitchName(n.midi)} on string ${n.str}`),
       h('div', { class: 'scroll' }, h('span', {}, 'Pitch'), btn('↑', () => step(1), '', { 'aria-label': 'One step up' }), btn('↓', () => step(-1), '', { 'aria-label': 'One step down' }),
@@ -540,7 +540,7 @@ function vCheck(piece) {
         btn('Add after', () => token((t, q, v) => { v.splice(s.ti + 1, 0, M.formatToken({ ...t, tie: false, slur: false, notes: [{ ...q, string: 0, finger: null }] })); ui.sel = { ...s, ti: s.ti + 1, ni: 0 }; return false; })),
         btn('Delete note', () => token((t) => { t.notes.splice(s.ni, 1); if (!t.notes.length) t.rest = true; ui.sel = { li: s.li, mi: s.mi }; })),
         btn('Edit measure as text', () => pick({ li: s.li, mi: s.mi })))));
-    A.pluck(n.midi, null, 1);
+    A.pluck(n.midi + capo, null, 1);
   }
   if (ui.sel) pick(ui.sel);
 }
@@ -570,6 +570,7 @@ function vPiece(piece) {
       h('div', { class: 'set' },
         h('label', {}, `Goal tempo in ${unit}`, h('input', { id: 's-tempo', type: 'number', inputmode: 'numeric', min: '20', max: '240', value: String(piece.tempo), onchange: (e) => { const v = Math.round(+e.target.value); if (v >= 20 && v <= 240) { piece.tempo = v; save(piece); } else e.target.value = piece.tempo; } })),
         sel('Tuning', 's-tune', Object.entries(M.TUNINGS).map(([k, v]) => [k, v.name]), piece.tuning, (v) => { piece.tuning = v; }),
+        sel('Capo', 's-capo', Array.from({ length: 10 }, (_, i) => [String(i), i ? `Fret ${i}` : 'None']), String(M.capoOf(piece)), (v) => { if (+v) piece.capo = +v; else delete piece.capo; }),
         sel('Section length', 's-size', [['0', 'Automatic'], ['1', '1 measure'], ['2', '2 measures'], ['4', '4 measures'], ['8', '8 measures']], String(piece.size), (v) => { piece.size = +v; }),
         sel('Learning order', 's-order', [['start', 'From the start'], ['hard', 'Hardest first']], piece.order, (v) => { piece.order = v; })),
       h('div', { class: 'row', style: 'margin-top:26px' }, confirmBtn('Reset progress', 'Reset all progress?', () => { progs.delete(piece.id); save({ kind: 'prog', id: piece.id, m: {}, j: {} }); render(); }), !piece.example && confirmBtn('Delete piece', 'Delete for good?', () => remove(piece)))));
@@ -600,8 +601,9 @@ function vPractice(piece) {
   const { secs, ms: all } = look(piece), prog = progOf(piece), pr = ui.pr;
   pr.i = Math.min(pr.i, secs.length - 1);
   const sec = secs[pr.i], isSec = pr.kind === 'sec', isJoin = pr.kind === 'join' && pr.i > 0, run = !isSec && !isJoin;
-  const ms = isSec ? sec.ms : isJoin ? [...secs[pr.i - 1].ms, ...sec.ms] : all;
-  const flat = ms.flatMap((m) => m.slices.map((s) => ({ m, s })));
+  const ms = isSec ? sec.ms : isJoin ? [...secs[pr.i - 1].ms, ...sec.ms] : all, capo = M.capoOf(piece);
+  const order = run ? M.unroll(ms) : ms; // the whole piece plays its repeats, sections and joins stay as written; a slice heard twice is found from `at` on
+  const flat = order.flatMap((m) => m.slices.map((s) => ({ m, s })));
   const st = isSec ? stage(prog, sec) : 4, skip = (k) => (k === 2 && !sec.multi ? 3 : k);
   let step = isSec ? skip(pr.step ?? Math.min(st, 4)) : isJoin ? 4 : 0;
   let pct = isJoin ? prog.jp?.[sec.id] || 70 : run ? 100 : 0, clean = 0, at = -1, part = 'all', msg = '', score;
@@ -679,7 +681,7 @@ function vPractice(piece) {
     steps.replaceChildren(...STEPS.map((n, k) => (k === 2 && !sec.multi ? null : h('button', { type: 'button', class: s > k ? 'did' : '', 'aria-current': k === step ? 'step' : null, onclick: () => setStep(k) }, n))).filter(Boolean));
   }
   function paint() {
-    say.textContent = msg || (run ? 'Play through, or use it as an accompanist. Repeats are written out once.' : TEXT[step]);
+    say.textContent = msg || (run ? `Play through, or use it as an accompanist.${order.length > ms.length ? ' Repeats are played twice, with their endings.' : ''}` : TEXT[step]);
     if (isSec) marks();
     tempo.replaceChildren(h('b', {}, `${Math.round((piece.tempo * pct) / 100)}`), `${pct}%`);
     playB.setAttribute('aria-label', player.playing ? 'Stop' : 'Play');
@@ -702,13 +704,13 @@ function vPractice(piece) {
   function show() {
     if (!prefs.board) return;
     const c = flat[at], n = flat[at + 1] || (player.playing ? flat[0] : null), f = (s) => s && { ...s, notes: s.notes.filter((q) => !quiet(q.vi)) };
-    S.drawBoard(board, range, f(c?.s), at < 0 ? f(flat[0]?.s) : f(n?.s));
+    S.drawBoard(board, range, f(c?.s), at < 0 ? f(flat[0]?.s) : f(n?.s), capo);
   }
   function walk(d) {
     player.stop();
     at = Math.max(0, Math.min(flat.length - 1, at + d));
     const { m, s } = flat[at];
-    for (const n of s.notes) if (!n.heldOver) A.pluck(n.midi, null, 1.4, 0.5);
+    for (const n of s.notes) if (!n.heldOver) A.pluck(n.midi + capo, null, 1.4, 0.5);
     score.cursor(m, s); show(); paint();
   }
   function speed(d) { pct = Math.max(25, Math.min(130, pct + d)); player.setTempo((piece.tempo * pct) / 100); if (isSec && step === 4 && st < 5) mark(piece, sec, { p: Math.min(100, pct) }); paint(); }
@@ -716,9 +718,9 @@ function vPractice(piece) {
     if (player.playing) { player.stop(); paint(); return; }
     const loop = step >= 2 && !run;
     const ok = player.start({
-      ms, bpm: (piece.tempo * pct) / 100, loop, count: prefs.count, countEvery: prefs.count && loop, click: () => prefs.click, voices: (vi) => !quiet(vi),
+      ms: order, bpm: (piece.tempo * pct) / 100, shift: capo, loop, count: prefs.count, countEvery: prefs.count && loop, click: () => prefs.click, voices: (vi) => !quiet(vi),
       onCount: (n) => { tempo.replaceChildren(h('b', {}, n), 'count-in'); },
-      onSlice: (m, s) => { if (at < 0 || flat[at].s !== s) at = flat.findIndex((x) => x.s === s); score.cursor(m, s); show(); if (tempo.textContent.endsWith('in')) tempo.replaceChildren(h('b', {}, `${Math.round((piece.tempo * pct) / 100)}`), `${pct}%`); },
+      onSlice: (m, s) => { if (at < 0 || flat[at].s !== s) { const k = flat.findIndex((x, i) => i > at && x.s === s); at = k >= 0 ? k : flat.findIndex((x) => x.s === s); } score.cursor(m, s); show(); if (tempo.textContent.endsWith('in')) tempo.replaceChildren(h('b', {}, `${Math.round((piece.tempo * pct) / 100)}`), `${pct}%`); },
       onEnd: () => { at = -1; score.cursor(); show(); paint(); },
     });
     if (!ok) say.textContent = 'This browser can’t play sound here.';
@@ -758,7 +760,7 @@ function coach(piece, sec, ms, bpm) {
     const text = h('span', {}, 'Thinking…'), stop = btn('Stop', () => ctl?.abort(), 'txt small'), e = h('div', { class: 'ans' }, h('b', {}, q), text, ' ', stop);
     out.prepend(e);
     try {
-      const { text: a } = await cap.sample(coachPrompt({ piece, ms, bpm: bpm(), q, past: past().slice(0, 3), tuning: M.TUNINGS[piece.tuning].name }), { signal: ctl.signal, cache: false, onText: ({ text: t }) => { text.textContent = t; } });
+      const { text: a } = await cap.sample(coachPrompt({ piece, ms, bpm: bpm(), q, past: past().slice(0, 3), tuning: M.TUNINGS[piece.tuning].name, capo: M.capoOf(piece) }), { signal: ctl.signal, cache: false, onText: ({ text: t }) => { text.textContent = t; } });
       text.textContent = a;
       piece.notes = { ...piece.notes, [id]: [{ q, a: a.slice(0, 2500) }, ...past()].slice(0, 6) };
       save(piece);
