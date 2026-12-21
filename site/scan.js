@@ -115,7 +115,8 @@ export function findLines(page) {
   for (const s of staves) if (keep.every((k) => Math.abs(k.y - s.y) > gap * 5)) keep.push(s);
   keep.sort((p, q) => p.y - q.y);
   if (!keep.length || keep.length > 20) return { page, bands: [], x0: 0, x1: 1 };
-  const mids = keep.map((k) => k.y), reach = gap * 8.5, bands = mids.map((m, i) => {
+  // 11 spaces from the middle line hold E6 (3 ledger lines) or E3 with a stem and a triplet bracket or fingering beyond it
+  const mids = keep.map((k) => k.y), reach = gap * 11, bands = mids.map((m, i) => {
     const up = i ? (mids[i - 1] + m) / 2 - gap * 1.4 : m - reach, dn = i < mids.length - 1 ? (m + mids[i + 1]) / 2 + gap * 1.4 : m + reach;
     return { y0: Math.max(0, m - reach, up) / H, y1: Math.min(H, m + reach, dn) / H, a: Math.atan(keep[i].k) };
   });
@@ -126,15 +127,18 @@ export function findLines(page) {
   return { page, bands, x0: x1 - x0 > 0.3 ? x0 : 0, x1: x1 - x0 > 0.3 ? x1 : 1 };
 }
 
-// flatten paper tone and shadows, keep ink
+// Even out paper tone and shadows, and keep the greys of the ink. In a soft photo staff lines, ledger lines and stems are only a
+// little darker than the paper, and a hollow notehead is a grey one: pitch and length are read from those, so nothing is cut off
+// to white but the paper's own grain, and only what is as dark as a solid notehead goes to black.
 function clean(c) {
   const g = c.getContext('2d', { willReadFrequently: true }), img = g.getImageData(0, 0, c.width, c.height), d = img.data, W = c.width, H = c.height;
   const B = Math.max(16, Math.round(W / 60)), bw = Math.ceil(W / B), bh = Math.ceil(H / B), bg = new Float32Array(bw * bh);
-  const hist = new Uint32Array(256);
+  const hist = new Uint32Array(256), lum = new Float32Array(W * H);
+  for (let i = 0; i < lum.length; i++) lum[i] = (d[i * 4] * 3 + d[i * 4 + 1] * 6 + d[i * 4 + 2]) / 10;
   for (let by = 0; by < bh; by++) for (let bx = 0; bx < bw; bx++) {
     hist.fill(0);
     let n = 0;
-    for (let y = by * B; y < Math.min(H, (by + 1) * B); y += 2) for (let x = bx * B; x < Math.min(W, (bx + 1) * B); x += 2) { const i = (y * W + x) * 4; hist[(d[i] * 3 + d[i + 1] * 6 + d[i + 2]) / 10 | 0]++; n++; }
+    for (let y = by * B; y < Math.min(H, (by + 1) * B); y += 2) for (let x = bx * B; x < Math.min(W, (bx + 1) * B); x += 2) { hist[lum[y * W + x] | 0]++; n++; }
     let k = 255, left = n * 0.2;
     while (k > 0 && (left -= hist[k]) > 0) k--;
     bg[by * bw + bx] = k;
@@ -144,12 +148,29 @@ function clean(c) {
     const fy = Math.min(bh - 1, Math.max(0, y / B - 0.5)), y0 = fy | 0, y1 = Math.min(bh - 1, y0 + 1), ty = fy - y0;
     for (let x = 0; x < W; x++) {
       const fx = Math.min(bw - 1, Math.max(0, x / B - 0.5)), x0 = fx | 0, x1 = Math.min(bw - 1, x0 + 1), tx = fx - x0;
-      const p = (sm[y0 * bw + x0] * (1 - tx) + sm[y0 * bw + x1] * tx) * (1 - ty) + (sm[y1 * bw + x0] * (1 - tx) + sm[y1 * bw + x1] * tx) * ty;
-      const i = (y * W + x) * 4, v = (d[i] * 3 + d[i + 1] * 6 + d[i + 2]) / 10 / p;
-      d[i] = d[i + 1] = d[i + 2] = v > 0.9 ? 255 : Math.max(0, (v - 0.25) / 0.65) * 255;
+      lum[y * W + x] = Math.min(1, lum[y * W + x] / ((sm[y0 * bw + x0] * (1 - tx) + sm[y0 * bw + x1] * tx) * (1 - ty) + (sm[y1 * bw + x0] * (1 - tx) + sm[y1 * bw + x1] * tx) * ty));
     }
   }
+  const v = soften(lum, W, H), tones = new Uint32Array(256);
+  let sum = 0, sq = 0, n = 0;
+  for (let i = 0; i < v.length; i++) {
+    tones[(v[i] * 255) | 0]++;
+    if (v[i] > 0.9) { sum += v[i]; sq += v[i] * v[i]; n++; } // bare paper, with its grain
+  }
+  const paper = n ? sum / n : 1, white = paper - Math.sqrt(Math.max(0, sq / (n || 1) - paper * paper));
+  let k = 0, left = v.length * 0.005; // the middles of solid noteheads and beams are at least this much of a line
+  while (k < 255 && (left -= tones[k]) > 0) k++;
+  const black = Math.min(0.5, Math.max(0.15, k / 255));
+  for (let i = 0; i < v.length; i++) d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v[i] >= white ? 255 : 255 * Math.max(0, (v[i] - black) / (white - black)) ** 1.2;
   g.putImageData(img, 0, 0);
+}
+
+// 3 x 3 smoothing (1 2 1), against grain
+function soften(a, W, H) {
+  const t = new Float32Array(a.length), o = new Float32Array(a.length);
+  for (let y = 0; y < H; y++) for (let x = 0, r = y * W; x < W; x++) t[r + x] = (a[r + Math.max(0, x - 1)] + 2 * a[r + x] + a[r + Math.min(W - 1, x + 1)]) / 4;
+  for (let y = 0; y < H; y++) for (let x = 0, r = y * W, u = Math.max(0, y - 1) * W, l = Math.min(H - 1, y + 1) * W; x < W; x++) o[r + x] = (t[u + x] + 2 * t[r + x] + t[l + x]) / 4;
+  return o;
 }
 
 export async function cut(page, x0, x1, y0, y1, a = 0) {
@@ -167,16 +188,18 @@ export async function cut(page, x0, x1, y0, y1, a = 0) {
   return { blob: await toBlob(c), w: c.width, h: c.height };
 }
 
-// the whole strip plus enlarged left and right parts, for reading small noteheads
+// The strip whole (parts 1), or enlarged in 2 or 3 parts from left to right that overlap, for reading small noteheads. The
+// platform sizes every image down to about 1.2 megapixels, so a part is made no larger than that and is sent on as it is.
+const PIXELS = 1.15e6, SHARE = { 1: 1, 2: 0.56, 3: 0.4 };
 export async function closeUps(src, parts = 2) {
   const img = new Image();
   img.src = src;
   await img.decode();
-  const W = img.naturalWidth, H = img.naturalHeight, w = parts === 1 ? 1 : 0.56, out = [];
+  const W = img.naturalWidth, H = img.naturalHeight, w = SHARE[parts], out = [];
   for (let i = 0; i < parts; i++) {
-    const width = parts === 1 ? Math.min(W, 2400) : 1560, c = canvas(width, (width * H) / (W * w)), g = c.getContext('2d');
+    const width = parts === 1 ? Math.min(W, 2400) : Math.min(1560, Math.sqrt((PIXELS * W * w) / H)), c = canvas(width, (width * H) / (W * w)), g = c.getContext('2d');
     g.imageSmoothingQuality = 'high';
-    g.drawImage(img, i * (1 - w) * W, 0, w * W, H, 0, 0, c.width, c.height);
+    g.drawImage(img, parts === 1 ? 0 : (i * (1 - w) * W) / (parts - 1), 0, w * W, H, 0, 0, c.width, c.height);
     out.push(await toBlob(c));
   }
   return out;

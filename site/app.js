@@ -650,7 +650,8 @@ async function readLine(piece, li, signal, hint) {
   const src = stripSrc(piece, li);
   if (!src) throw { code: 'image_rejected' };
   const room = cap.images, first = li === 0 && !piece.title && tops.has(piece.id);
-  const [whole, ...parts] = [...(await P.closeUps(src, 1)), ...(room >= 3 ? await P.closeUps(src, 2) : [])];
+  const split = room - 1 - first >= 3 ? 3 : room >= 3 ? 2 : 0; // three larger parts where they fit, with the first page beside them for the title
+  const [whole, ...parts] = [...(await P.closeUps(src, 1)), ...(split ? await P.closeUps(src, split) : [])];
   if (gone.has(piece.id) || signal?.aborted) throw { code: 'cancelled' }; // deleted while the strip loaded: no call spent
   const images = [whole, ...parts], withTop = first && room > images.length;
   if (withTop) images.push(tops.get(piece.id));

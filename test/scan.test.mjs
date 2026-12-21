@@ -231,6 +231,56 @@ test('closeUps: the whole strip, then enlarged overlapping left and right parts'
   assert.deepEqual(r.wide, [[2400, 144, 'image/jpeg']]);
 });
 
+test('closeUps in three: left, middle and right, larger than two would be, and under the platform\'s 1.2 megapixels', async () => {
+  const p = await ready();
+  const r = await p.evaluate(async () => {
+    const strip = async (w, h) => { // each fifth of the strip in its own grey, to see which part an image shows
+      const c = Object.assign(document.createElement('canvas'), { width: w, height: h }), g = c.getContext('2d');
+      for (let i = 0; i < 5; i++) { g.fillStyle = `rgb(${i * 50},0,0)`; g.fillRect((i * w) / 5, 0, w / 5 + 1, h); }
+      return URL.createObjectURL(await new Promise((ok) => c.toBlob(ok, 'image/png')));
+    };
+    const look = async (b) => { const i = await createImageBitmap(b), c = Object.assign(document.createElement('canvas'), { width: i.width, height: i.height }), g = c.getContext('2d'); g.drawImage(i, 0, 0); const at = (x) => Math.round(g.getImageData(x, 5, 1, 1).data[0] / 50); return { w: i.width, h: i.height, from: at(8), to: at(i.width - 9) }; };
+    const all = async (url) => Promise.all((await window.P.closeUps(url, 3)).map(look));
+    return { wide: await all(await strip(2000, 360)), tall: await all(await strip(1200, 500)) };
+  });
+  assert.deepEqual(r.wide.map((x) => [x.w, x.from, x.to]), [[1560, 0, 1], [1560, 1, 3], [1560, 3, 4]]); // 40% each: 0-40, 30-70, 60-100
+  for (const x of r.wide) assert.ok(Math.abs(x.h - (1560 * 360) / 800) <= 1, `height ${x.h}`);
+  for (const x of r.tall) assert.ok(x.w * x.h <= 1.16e6 && x.w * x.h > 1.1e6 && Math.abs(x.w / x.h - 480 / 500) < 0.01, `${x.w}x${x.h}`);
+});
+
+test('cut: in a soft, unevenly lit photo the faint staff lines stay readable, and a hollow notehead stays apart from a solid one', async () => {
+  const p = await ready();
+  const r = await p.evaluate(async () => {
+    const W = 2000, H = 340, gap = 18, top = 130, draw = Object.assign(document.createElement('canvas'), { width: W, height: H }), g = draw.getContext('2d');
+    g.fillStyle = '#f0ebe0'; g.fillRect(0, 0, W, H);
+    g.fillStyle = g.strokeStyle = 'rgba(20,16,14,.8)';
+    for (let k = 0; k < 5; k++) g.fillRect(40, top + k * gap, W - 80, 1.3); // as thin as they are engraved
+    const head = (x, y, solid) => { g.beginPath(); g.ellipse(x, y, 9, 6.5, -0.4, 0, 7); g.lineWidth = 3.4; solid ? g.fill() : g.stroke(); g.fillRect(x + 8, y - 60, 1.6, 60); };
+    for (let x = 200; x < 1900; x += 100) head(x, top + 1.5 * gap + 1, (x / 100) % 2);
+    const soft = Object.assign(document.createElement('canvas'), { width: W, height: H }), q = soft.getContext('2d');
+    q.filter = 'blur(2.6px)'; q.drawImage(draw, 0, 0);
+    const im = q.getImageData(0, 0, W, H), d = im.data; let s = 5;
+    for (let i = 0; i < d.length; i += 4) { s = (s * 16807) % 2147483647; const e = (s / 2147483647 - 0.5) * 20, l = 1 - 0.35 * ((i / 4) % W) / W; for (let k = 0; k < 3; k++) d[i + k] = d[i + k] * l + e; }
+    q.putImageData(im, 0, 0);
+    const c = await createImageBitmap((await window.P.cut(soft, 0, 1, 0, 1)).blob), o = Object.assign(document.createElement('canvas'), { width: W, height: H }), z = o.getContext('2d', { willReadFrequently: true });
+    z.drawImage(c, 0, 0);
+    const mean = (x, y, w, h) => { const a = z.getImageData(x, y, w, h).data; let t = 0; for (let i = 0; i < a.length; i += 4) t += a[i]; return t / (a.length / 4); };
+    const heads = (solid) => { const v = []; for (let x = 200; x < 1900; x += 100) if ((x / 100) % 2 === solid) v.push(mean(x - 2, top + 1.5 * gap - 1, 4, 4)); return v; };
+    return { line: [0, 1, 2, 3, 4].map((k) => mean(1905, top + k * gap, 50, 2)), paper: mean(60, 20, 1880, 30), solid: Math.max(...heads(1)), hollow: Math.min(...heads(0)) };
+  });
+  assert.ok(r.paper > 250, `paper ${r.paper}`);
+  for (const l of r.line) assert.ok(l < 205, `staff lines at ${r.line.map(Math.round)}, paper at ${Math.round(r.paper)}`);
+  assert.ok(r.hollow - r.solid > 60, `hollow ${r.hollow}, solid ${r.solid}`);
+});
+
+test('findLines: a band reaches 11 staff spaces from the middle line where the page has room, for ledger lines, stems and brackets', async () => {
+  const p = await ready();
+  const r = await p.evaluate(() => window.lines({ n: 2, gap: 14, spacing: 480, noise: 0.04, seed: 5 }));
+  checkBands(r, 2, 'far apart');
+  const space = 14 / (300 + 2 * 480);
+  for (const [i, b] of r.bands.entries()) assert.ok(b.y1 - r.mids[i] > 10.3 * space && (r.mids[i] - b.y0 > 10.3 * space || b.y0 === 0), `band ${i}: ${((r.mids[i] - b.y0) / space).toFixed(1)} up, ${((b.y1 - r.mids[i]) / space).toFixed(1)} down`);
+});
+
 test('thumb: at most 1300 px on the long side, never enlarged', async () => {
   const p = await ready();
   const r = await p.evaluate(async () => {
