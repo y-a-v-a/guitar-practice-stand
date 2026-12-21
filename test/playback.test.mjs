@@ -59,8 +59,7 @@ test('the player plays repeats in order, one after the other', () => {
   started.length = 0;
   p.start({ ms: unroll(ms), bpm: 600, loop: false, count: false, click: () => false, onSlice: (m) => seen.push(m.id), onEnd: () => { ended = true; } });
   globalThis.setInterval = real;
-  for (; ctx.currentTime < 2; ctx.currentTime += 0.05) ticks.at(-1)(); // 5 measures of 0.2 s
-  frames.at(-1)();
+  for (; ctx.currentTime < 2; ctx.currentTime += 0.05) { ticks.at(-1)(); frames.at(-1)(); } // 5 measures of 0.2 s
   assert.deepEqual(seen, ['0.0', '0.1', '0.0', '0.2', '0.3']);
   assert.ok(ended);
   assert.equal(started.length, 5);

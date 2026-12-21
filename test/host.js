@@ -2,6 +2,7 @@
 // Opt-in knobs for tests (all off by default, so plain /?mock behaves as before):
 //   window.failAt = n, window.failCode = 'invalid_json'   the nth reading call throws {code: failCode} (default rate_limited)
 //   window.fails = {n: code}                               several reading calls fail, each with its own code
+//   window.maxImages = n                                 set before the page loads: how many images a call may carry (default 5)
 //   window.replies = [line, ...]                           replies[i] (if set) replaces the canned reading for call i; may be garbage
 //   window.readDelay = ms                                  time a reading call takes (default 150)
 //   window.coachFail = code, window.coachDelay = ms        the coach call throws {code}, or takes longer (default 80)
@@ -71,7 +72,7 @@
     if (window.replies && i in window.replies) return copy(window.replies[i]);
     return copy(LINES[Math.min(i, 1)]);
   };
-  sample.limits = async () => ({ maxPromptBytes: 262144, images: { maxCount: 5, maxInputBytes: 2e7, mediaTypes: ['image/jpeg'] } });
+  sample.limits = async () => ({ maxPromptBytes: 262144, images: { maxCount: window.maxImages ?? 5, maxInputBytes: 2e7, mediaTypes: ['image/jpeg'] } });
   const caps = { sample, db: { collection }, user: { id: async () => 'u1' }, ...(q.has('assets') && { assets }) };
   for (const k of off) delete caps[k];
   window.claude = { use: async (name) => caps[name] ?? null };

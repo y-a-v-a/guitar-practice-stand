@@ -437,3 +437,20 @@ test('the coach can be stopped, and failures say why', async () => {
   assert.equal(await page.evaluate(() => window.docs.get('piece-example').notes['0.0-0.1'].length), 2, 'nothing stored for stopped or failed questions');
   assert.deepEqual(env.errors, []);
 });
+
+test('how many images a line is read from: the strip, three enlargements, and the first page for the title, within what a call may carry', async () => {
+  // [images allowed, sent for line 1, sent for the others]
+  for (const [max, one, rest] of [[5, 5, 4], [4, 4, 4], [3, 3, 3], [2, 2, 1], [1, 1, 1]]) {
+    page = await env.open('/?mock', { init: `window.maxImages = ${max}; window.readDelay = 5;` });
+    await readPhoto(page);
+    const calls = await page.evaluate(() => window.calls.filter((c) => 'images' in c));
+    assert.deepEqual([calls[0].images, ...new Set(calls.slice(1).map((c) => c.images))], [one, rest], `${max} allowed`);
+    const parts = (n) => ({ 4: /Images 2, 3 and 4 are enlargements of its left, middle and right parts/, 3: /Images 2 and 3 are enlargements of its left and right parts/, 1: /whole line\.\n/ })[n];
+    const top = max > 1 && max !== 3;
+    assert.match(calls[0].prompt, parts(top ? one - 1 : one));
+    assert.equal(calls[0].prompt.includes(`Image ${one} is the whole first page`), top);
+    assert.match(calls[1].prompt, parts(rest));
+    assert.ok(!calls[1].prompt.includes('whole first page'));
+  }
+  assert.deepEqual(env.errors, []);
+});

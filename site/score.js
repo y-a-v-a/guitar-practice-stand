@@ -1,5 +1,5 @@
 // Drawing: notation (VexFlow) with a tab staff under it, the fretboard, and the rosette.
-import { KEY_SPEC } from './music.js';
+import { KEY_SPEC, rests } from './music.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 export const svg = (tag, at = {}, ...kids) => {
@@ -73,7 +73,7 @@ function build(m) {
 // o: {mode:'both'|'staff'|'tab', sel, quiet(vi), onNote(note), onMeasure(m), scale}
 export function drawScore(el, ms, o = {}) {
   el.replaceChildren();
-  const places = new Map(), out = { at: (m, s) => places.get(m.id + ':' + s.t), cursor() {}, places };
+  const places = new Map(), out = { at: (m, s) => places.get(m.id + ':' + s.t), cursor() {}, rest() {}, places };
   if (!ms.length) return out;
   const F = Vex.Flow, staff = o.mode !== 'tab', tab = o.mode !== 'staff';
   let scale = o.scale || (el.clientWidth < 520 ? 0.94 : 1.08), W = Math.max(280, el.clientWidth) / scale - 2;
@@ -157,6 +157,10 @@ export function drawScore(el, ms, o = {}) {
           for (const bx of bi ? [x + w] : [x + 0.5, x + w]) under.append(svg('line', { x1: bx, x2: bx, y1: tabTop, y2: tabTop + gap * 5, stroke: 'var(--staff)' }));
           if (bi === 0) ['T', 'A', 'B'].forEach((c, i) => under.append(svg('text', { x: x + 7, y: tabTop + 18 + i * 17, class: 'tabc' }, c)));
         }
+        for (const t of rests(m)) { // the cursor stops at a rest too
+          const n = m.voices.flatMap((v) => v.events).filter((e) => e.t === t && e.rest && !e.space).map((e) => b.at.get(e)).find((q) => q?.getNoteHeadBeginX);
+          if (n) places.set(m.id + ':' + t, { x: (n.getNoteHeadBeginX() + n.getNoteHeadEndX()) / 2, y: y0 + 4, row: ri });
+        }
         for (const v of m.voices) for (const ev of v.events) {
           const n = b.at.get(ev);
           if (!n || ev.rest || !n.refs) continue;
@@ -217,8 +221,9 @@ export function drawScore(el, ms, o = {}) {
     cur.setAttribute('y', p ? p.y : 0);
     if (!p) return;
     if (full > W + 2) { const px = p.x * scale; if (px < el.scrollLeft + 30 || px > el.scrollLeft + el.clientWidth - 60) el.scrollTo({ left: px - 60, behavior: 'smooth' }); }
-    out.row?.(p.row, p.y * scale, rowH * scale);
+    out.row?.(p.row, p.y * scale, rowH * scale, rows.length);
   };
+  out.rest = (m, t) => { if (places.has(m.id + ':' + t)) out.cursor(m, { t }); }; // a rest that isn't drawn leaves the cursor where it is
   return out;
 }
 

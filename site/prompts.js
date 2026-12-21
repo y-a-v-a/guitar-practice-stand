@@ -1,11 +1,11 @@
 // What Claude is asked. Kept apart so the reading can be tuned without touching the app.
 import { asText } from './music.js';
 
-// Kept with every line Claude reads (line.r0.pv), so reading reports can be grouped by prompt. Bump it (the date) whenever PROMPT or HEADER changes.
-export const PROMPT_VERSION = '2026-12-18';
+// Kept with every line Claude reads (line.r0.pv), so reading reports can be grouped by prompt. Bump it (the date) whenever PROMPT or HEADER changes, or the images scan.js makes for them.
+export const PROMPT_VERSION = '2026-12-21';
 
 export const PROMPT = ({ parts, time, hint }) => `You are transcribing ONE line (one system) of a printed or handwritten classical guitar score from a photo.
-Image 1 is the whole line.${parts ? ` Images 2 and 3 are enlargements of its left and right parts; they overlap in the middle, so don't count a measure twice.` : ''}
+Image 1 is the whole line.${parts ? ` Images ${parts === 3 ? '2, 3 and 4 are enlargements of its left, middle and right parts; neighbors overlap' : '2 and 3 are enlargements of its left and right parts; they overlap in the middle'}, so don't count a measure twice.` : ''}
 
 Work carefully, in this order:
 1. Read the clef and count the sharps or flats of the key signature at the start of this line.

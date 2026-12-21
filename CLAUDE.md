@@ -8,7 +8,7 @@ Started in a claude.ai chat on 2026-12-18 and moved here.
 
 - https://claude.ai/artifact/SzsCqwhoCffyxBLunfTcF3 (slug `d288cd03-3034-4566-a942-c1e919d9d12a`), private to the owner
 - Always update this one. Saved pieces and progress belong to it and do not follow a new artifact.
-- Live version `1797635008-f29d` (2026-12-18) is `site/` at commit `e666036`; the one before was `1797580119-c6e2`. Compare with the live files before publishing in case it changed since.
+- Live version `1797635008-f29d` (2026-12-18) is `site/` at commit `e666036`, so it is behind this repository: the playback sync and scan changes of 2026-12-21 are not published yet; the one before was `1797580119-c6e2`. Compare with the live files before publishing in case it changed since.
 - Declared capabilities, all needed: `{"db":{},"assets":{},"user":{},"sample":{"images":true},"ui":{"claims":"all"}}`. Check they are still declared after publishing.
 - It was published as eight separate files. Publishing must send every file in `site/`, twelve now: `index.html`, `app.js`, `music.js`, `musicxml.js`, `progress.js`, `backup.js`, `accuracy.js`, `prompts.js`, `scan.js`, `score.js`, `audio.js`, `vexflow.js`. If the Artifact tool here takes only one HTML file, run `npm run build` and publish `dist/index.html`.
 - After publishing: reload the app on both the phone and the Mac before practising or editing measures. A device still running the older version saves whole documents and can undo measure moves made on the newer one.
@@ -23,6 +23,8 @@ npm run build   # dist/index.html, self-contained
 npm run accuracy  # reading reports in test/fixtures/readings, per line and per prompt version
 ```
 
+Browser tests use Playwright's own Chromium, or another one named in `CHROMIUM=<path>`.
+
 The dev server cannot read real photos: `sample` exists only inside the artifact viewer. `/?mock` returns canned lines from `test/host.js`.
 
 ## Code
@@ -30,10 +32,10 @@ The dev server cannot read real photos: `sample` exists only inside the artifact
 No framework, plain ES modules in `site/`:
 
 - `music.js`: token text to events, accidentals, meter checks, string and finger choice (beam search), practice sections, repeat order (`unroll`), open strings to tune to (`openStrings`). Pure, no DOM.
-- `prompts.js`: everything Claude is asked. Tune the reading here, and bump `PROMPT_VERSION` (a date) whenever the prompt changes.
-- `scan.js`: straightens the photo, finds staves, cuts and cleans one strip per line.
+- `prompts.js`: everything Claude is asked. Tune the reading here, and bump `PROMPT_VERSION` (a date) whenever the prompt changes, or the images `scan.js` makes for it.
+- `scan.js`: straightens the photo, finds staves, cuts and cleans one strip per line. A strip reaches 11 staff spaces from the middle line unless a neighbor is nearer. `clean` evens out the light but keeps the greys: in a soft photo staff lines are barely darker than the paper and a hollow notehead is a grey one, so don't sharpen or threshold them. `closeUps` gives the whole line, or 2 or 3 overlapping enlargements; `readLine` sends 3 where the image limit allows (always keeping room for the first page on line 1), else 2, else none.
 - `score.js`: notation (VexFlow) with tab, fretboard, rosette. A measure VexFlow can't draw becomes a plain placeholder; the rest still renders.
-- `audio.js`: Karplus-Strong string and the loop scheduler. Ties and slurs are marked in pure passes (`joinTies`, `markSlurs`); `strikes` says what a slice sounds like. The Player re-reads ties in playing order (`tiePlan`), so a section starting on the second half of a tie strikes it and a tie into a 1st ending holds into the 2nd; `held(n, ms)` says the same for stepping note by note. Tempo counts beats of the piece's first meter (`m.tempoBeat`); after a meter change note values keep their speed and the click follows each measure's beats.
+- `audio.js`: Karplus-Strong string and the loop scheduler. Whatever is shown while playing goes by `heard()`, the time of what comes out of the speaker, never by `currentTime`. When the page is held up past the look-ahead the music moves up (`#fill`) and the cursor skips to it. `onSlice` gives the slice's place in playing order; `onRest` a rest no voice plays over (`rests` in `music.js`). Ties and slurs are marked in pure passes (`joinTies`, `markSlurs`); `strikes` says what a slice sounds like. The Player re-reads ties in playing order (`tiePlan`), so a section starting on the second half of a tie strikes it and a tie into a 1st ending holds into the 2nd; `held(n, ms)` says the same for stepping note by note. Tempo counts beats of the piece's first meter (`m.tempoBeat`); after a meter change note values keep their speed and the click follows each measure's beats.
 - `musicxml.js`: MusicXML export (`toMusicXML`) and import (`fromMusicXML`, `readScore` for `.mxl`). Pure, its own small XML reader. Pitch is written in a G clef with octave change -1, so `<pitch>` is a token's octave minus one; import also takes a plain treble clef with `<transpose><octave-change>-1`. Import adds an accidental wherever `music.js` would otherwise resolve a different pitch, and takes string numbers from a tab staff or part. The capo goes out and comes back as `<staff-details><capo>` (import returns an optional `capo`). The XML reader is one forward scan (linear on any input, 64 levels deep at most); `.mxl` entries unpack to 20 MB at most; the import button takes files under 8 MB, and shows `readScore`'s own message (errors with `code: 'mxl'`). The capo is read only from the imported part (its notation or tab staff), or from a tab-only part when no other part has notes. A tie on only some notes of a chord is dropped with a warning (tokens tie whole chords).
 - `progress.js`: keeps progress, joins and coach notes on the same music when measures are added, deleted or read again (`remap`, `align`, `snap`/`unsnap` for undo), and merges two devices' progress (`mergeProg`). Pure, no DOM.
 - `backup.js`: cleans everything that comes in from outside: Claude's reading of a line (`tidy`) and backup files (`tidyPiece`, `tidyProg`, `readBackup`; `makeBackup` writes one). Only known fields, types and sizes are kept; it never throws. Pure, no DOM.
@@ -64,17 +66,19 @@ Per viewer, in `data/users/<id>/`: `piece-<id>` (lines, measures, settings, coac
 ## Platform limits
 
 - No microphone, camera stream, wake lock, `alert`/`confirm`, or requests to other hosts in the artifact frame. File inputs work and open the phone camera.
+- `sample` sizes every image down to about 1.2 megapixels, so a larger one gains nothing: send a smaller part of the line instead.
 - Each `sample` call spends the viewer's own Claude usage. Reading makes one call per line, two at a time, and stops at a rate limit. Never retry in a loop.
 - Anything from Claude or storage goes in with `textContent`, never as markup.
 
 ## Not verified yet
 
-1. **Reading accuracy on real photos.** Only a generated score image and canned readings were tested. This is the biggest risk. Measure before changing the prompt: see Measuring the reading.
+1. **Reading accuracy on real photos.** Only generated scores, simulated phone photos of them (blur, curl, shadow, low contrast) and canned readings were tested. On those, blind readers got 405 of 406 notes with the scan before 2026-12-21 and 406 of 406 with the one after, so they no longer tell versions apart; only real photos will. This is the biggest risk. Measure before changing the prompt: see Measuring the reading.
 2. Saving, photo upload and the camera button inside the live artifact on a phone.
 3. Fingering on dense polyphonic pieces. Only simple textures, chord charts and random two-voice music were tried.
 4. MusicXML download inside the artifact frame (a sandboxed frame may drop it; Copy MusicXML then shows the text to copy by hand), and picking a `.musicxml` file on a phone (the file input drops `accept` on touch screens, since iOS greys out types it doesn't know). Import was tested only on hand-written files shaped like MuseScore exports.
 5. Tombstones, journal replay and the two-device merge: tested only against the fake host in `test/host.js` (`window.remote`, `mockCache`), never with the real `db` or two real devices.
 6. Backup download, the backup file picker and pasting a backup on a phone inside the artifact frame (Copy backup falls back to the text to copy by hand, like MusicXML); photos coming back after a restore were never tried with real assets.
+7. The cursor against the sound on a real phone or a Bluetooth speaker: `heard()` was tested with a fake clock and in desktop Chromium only. The first note after the audio starts may still show early there, until the browser reports its delay.
 
 Capo: the score is read as written, tab frets count from the capo, fewer frets are left above it (`FRETS - capo`), and playback sounds `capo` semitones higher.
 
