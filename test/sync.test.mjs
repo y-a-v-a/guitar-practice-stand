@@ -462,7 +462,6 @@ test('when the journal can\'t be kept in this browser, that is said', async () =
   const page = await env.open('/?mock', { clock: Date.now() });
   await openExample(page);
   await page.evaluate(() => { window.saveDelay = 60000; const real = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === 'stand.journal') throw new DOMException('full', 'QuotaExceededError'); return real.call(this, k, v); }; });
-  await page.click('#back');
   await setField(page, '#s-tempo', '75');
   await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); document.dispatchEvent(new Event('visibilitychange', { bubbles: true })); });
   assert.match(await page.innerText('#saved'), /storage is full or blocked, so a change made just now may be lost/);
