@@ -186,6 +186,13 @@ function slice(voices, len) {
   return list;
 }
 
+// Ticks in a measure where a rest is printed and no voice starts a note: the cursor stops there too, so it keeps up with the beat.
+export function rests(m) {
+  const notes = new Set(m.slices.map((s) => s.t)), out = new Set();
+  for (const v of m.voices) for (const ev of v.events) if (ev.rest && !ev.space && !notes.has(ev.t) && ev.t < m.len) out.add(ev.t);
+  return [...out].sort((a, b) => a - b);
+}
+
 /* ---------- fingering: beam search over string choices and hand position ---------- */
 
 export function assignTab(measures, tuning = 'std', capo = 0) {

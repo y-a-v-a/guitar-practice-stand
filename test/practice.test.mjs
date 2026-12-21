@@ -411,3 +411,29 @@ test('the Show, Photo, Fretboard and Tune row is one line at 390 px and wraps wi
   }
   assert.deepEqual(env.errors, []);
 });
+
+test('playing over several rows: the note under the cursor is in sight in every frame, also back at the start of a loop', async () => {
+  const measures = Array.from({ length: 6 }, (_, i) => ({ v: ['C5:8 D5:8 E5:8 F5:8 G5:8 A5:8 B5:8 C6:8', i % 2 ? 'C4:2 G3:2' : 'E3:2 B3:2'] }));
+  const piece = { kind: 'piece', id: 'rows', title: 'Rows', composer: '', tempo: 240, tuning: 'std', size: 8, order: 'start', created: 1, lines: [{ state: 'done', key: 0, time: '4/4', measures }] };
+  const page = await env.open('/?mock', { seed: [['piece-rows', piece], progSeed('rows', Object.fromEntries(measures.map((_, i) => ['0.' + i, { s: 4, p: 100, at: 1 }])))] });
+  await page.locator('.piece', { hasText: 'Rows' }).click();
+  await toPractice(page, '.mid button');
+  assert.equal(await step(page), 'Tempo');
+  await page.click('#bar button:has-text("Count-in")'); // off
+  await page.evaluate(() => {
+    window.seen = [];
+    const f = () => {
+      const c = document.querySelector('.cur'), r = c?.getBoundingClientRect();
+      if (r && +c.getAttribute('x') > 0) seen.push([r.top + r.height / 2 > 0 && r.top + r.height / 2 < document.querySelector('#bar').getBoundingClientRect().top, +c.getAttribute('y')]);
+      requestAnimationFrame(f);
+    };
+    requestAnimationFrame(f);
+  });
+  await page.click('#bar .play');
+  await page.waitForFunction(() => { const ys = seen.map((s) => s[1]), top = Math.max(...ys); return ys.indexOf(top) >= 0 && top > ys[0] && ys.lastIndexOf(ys[0]) > ys.indexOf(top) + 5; }); // round once
+  const { hidden, rows } = await page.evaluate(() => ({ hidden: seen.filter((s) => !s[0]).length, rows: new Set(seen.map((s) => s[1])).size }));
+  await page.click('#bar .play');
+  assert.ok(rows >= 3, `only ${rows} rows`);
+  assert.equal(hidden, 0);
+  assert.deepEqual(env.errors, []);
+});

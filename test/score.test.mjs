@@ -45,3 +45,26 @@ test('a tied note shows its fret in brackets when the tie comes from outside the
   const second = await draw(page, line, () => {}, 1);
   assert.deepEqual(second.frets, ['(1)', '0']);
 });
+
+test('the cursor stops at a rest that is drawn, and stays where it was for one that is not', async () => {
+  const page = await env.open('/?mock');
+  await page.waitForSelector('.piece');
+  const x = await page.evaluate(async () => {
+    const M = await import('/music.js'), S = await import('/score.js'), A = await import('/audio.js');
+    const ms = A.joinTies(M.assignTab(M.resolve([{ key: 0, time: '4/4', measures: [{ v: ['C5:4 r:4 E5:4 s:4'] }] }])));
+    const el = document.createElement('div');
+    el.style.width = '700px';
+    document.body.append(el);
+    const d = S.drawScore(el, ms, {}), cur = el.querySelector('.cur'), at = () => +cur.getAttribute('x');
+    const [c, e] = ms[0].slices, out = {};
+    d.cursor(ms[0], c); out.c = at();
+    d.rest(ms[0], M.Q); out.rest = at();
+    d.cursor(ms[0], e); out.e = at();
+    d.rest(ms[0], 3 * M.Q); out.space = at();
+    el.remove();
+    return out;
+  });
+  assert.ok(x.c > 0 && x.c < x.rest && x.rest < x.e, JSON.stringify(x));
+  assert.equal(x.space, x.e);
+  assert.deepEqual(env.errors, []);
+});

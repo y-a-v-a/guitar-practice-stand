@@ -771,7 +771,7 @@ function vCheck(piece) {
     if (was === li) return;
     live = li;
     cells[li].querySelector('.row button').textContent = 'Stop';
-    player.start({ ms, bpm: piece.tempo * 0.75, shift: M.capoOf(piece), loop: false, count: false, click: () => false, onSlice: (m, s) => sheets[li]?.cursor(m, s), onEnd: () => play(li) });
+    player.start({ ms, bpm: piece.tempo * 0.75, shift: M.capoOf(piece), loop: false, count: false, click: () => false, onSlice: (m, s) => sheets[li]?.cursor(m, s), onRest: (m, t) => sheets[li]?.rest(m, t), onEnd: () => play(li) });
   };
   lineChanged = (p, li) => { if (p !== piece) return; if (li >= 0) { title.value ||= piece.title; comp.value ||= piece.composer; $('where').textContent = piece.title || 'Untitled piece'; piece.lines.forEach((_, i) => i >= li && (i === li || piece.lines[i].measures) && cell(i)); } head(); };
 
@@ -969,11 +969,11 @@ function vPractice(piece) {
   pr.i = Math.min(pr.i, secs.length - 1);
   const sec = secs[pr.i], isSec = pr.kind === 'sec', isJoin = pr.kind === 'join' && pr.i > 0, run = !isSec && !isJoin;
   const ms = isSec ? sec.ms : isJoin ? [...secs[pr.i - 1].ms, ...sec.ms] : all, capo = M.capoOf(piece);
-  const order = run ? M.unroll(ms) : ms; // the whole piece plays its repeats, sections and joins stay as written; a slice heard twice is found from `at` on
+  const order = run ? M.unroll(ms) : ms; // the whole piece plays its repeats, sections and joins stay as written; `at` is the place in this order
   const flat = order.flatMap((m) => m.slices.map((s) => ({ m, s })));
   const st = isSec ? stage(prog, sec) : 4, skip = (k) => (k === 2 && !sec.multi ? 3 : k);
   let step = isSec ? skip(pr.step ?? Math.min(st, 4)) : isJoin ? 4 : 0;
-  let pct = isJoin ? prog.jp?.[sec.id] || 70 : run ? 100 : 0, clean = 0, at = -1, part = 'all', msg = '', score, fin = false;
+  let pct = isJoin ? prog.jp?.[sec.id] || 70 : run ? 100 : 0, clean = 0, at = -1, part = 'all', msg = '', score, fin = false, glided = -1;
   const top = Math.min(...ms.flatMap((m) => m.voices.map((v) => v.vi))), quiet = (vi) => (part === 'mel' ? vi !== top : part === 'bass' ? vi === top : false);
 
   const say = h('p', { class: 'say', 'aria-live': 'polite' }), steps = h('div', { class: 'steps' }), sheet = h('div', { class: 'sheet' }), act = h('div', { class: 'row' }), board = h('div', { id: 'board', hidden: !prefs.board });
@@ -1068,9 +1068,14 @@ function vPractice(piece) {
     act.hidden = !a.length;
   }
   function draw() { score = S.drawScore(sheet, ms, { mode: prefs.mode, quiet }); score.row = follow; if (at >= 0) score.cursor(flat[at].m, flat[at].s); }
-  function follow(_, y, height) {
-    const r = sheet.getBoundingClientRect(), a = r.top + y, b = a + height, floor = getComputedStyle(bar).position === 'sticky' ? bar.getBoundingClientRect().top : innerHeight;
-    if (b > floor || a < 4) scrollBy({ top: b - floor > a - 60 && b > floor ? Math.min(a - 60, b - floor + 10) : a - 60, behavior: 'smooth' });
+  // Keeps the row with the cursor in sight, and the next one too where both fit, so the cursor doesn't have to wait for the page
+  // at the end of a row. The page glides once per row; while playing, a row out of sight (back to the start of a loop) is jumped to.
+  function follow(row, y, height, rows) {
+    const a = sheet.getBoundingClientRect().top + y, b = a + height, floor = getComputedStyle(bar).position === 'sticky' ? bar.getBoundingClientRect().top : innerHeight;
+    const lost = a < 4 || b > floor;
+    if (!lost && (row === glided || row === rows - 1 || b + height <= floor)) return;
+    glided = row;
+    scrollBy({ top: a - Math.max(6, Math.min(60, floor - 2 * height - 4)), behavior: lost && player.playing ? 'instant' : 'smooth' });
   }
   function show() {
     if (!prefs.board) return;
@@ -1085,6 +1090,7 @@ function vPractice(piece) {
     score.cursor(m, s); show(); paint();
   }
   function speed(d) { pct = Math.max(25, Math.min(130, pct + d)); player.setTempo((piece.tempo * pct) / 100); if (isSec && step === 4 && st < 5) mark(piece, sec, { p: Math.min(100, pct) }); paint(); }
+  const counted = () => { if (tempo.textContent.endsWith('in')) tempo.replaceChildren(h('b', {}, `${Math.round((piece.tempo * pct) / 100)}`), `${pct}%`); }; // the count-in is over
   function toggle() {
     if (player.playing) { player.stop(); paint(); return; }
     untune();
@@ -1092,7 +1098,8 @@ function vPractice(piece) {
     const ok = player.start({
       ms: order, bpm: (piece.tempo * pct) / 100, shift: capo, loop, count: prefs.count, countEvery: prefs.count && loop, click: () => prefs.click, voices: (vi) => !quiet(vi),
       onCount: (n) => { tempo.replaceChildren(h('b', {}, n), 'count-in'); },
-      onSlice: (m, s) => { if (at < 0 || flat[at].s !== s) { const k = flat.findIndex((x, i) => i > at && x.s === s); at = k >= 0 ? k : flat.findIndex((x) => x.s === s); } score.cursor(m, s); show(); if (tempo.textContent.endsWith('in')) tempo.replaceChildren(h('b', {}, `${Math.round((piece.tempo * pct) / 100)}`), `${pct}%`); },
+      onSlice: (m, s, k) => { at = k; score.cursor(m, s); show(); counted(); },
+      onRest: (m, t) => { score.rest(m, t); counted(); },
       onEnd: () => { at = -1; score.cursor(); show(); paint(); },
     });
     if (!ok) say.textContent = 'This browser can’t play sound here.';

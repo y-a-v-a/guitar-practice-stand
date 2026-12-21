@@ -4,7 +4,7 @@
 import { mock } from 'node:test';
 
 export function installFakeAudio() {
-  const clock = { now: 0, frames: [], plucks: [], clicks: [], stops: [], buffers: new Map(), latency: 0 };
+  const clock = { now: 0, frames: [], plucks: [], clicks: [], stops: [], buffers: new Map(), latency: 0, stamp: null };
   class Param {
     constructor(v = 0) { this.value = v; this.events = []; }
     setTargetAtTime(v, t, c) { this.events.push(['target', v, t, c]); }
@@ -20,6 +20,7 @@ export function installFakeAudio() {
     constructor() { this.sampleRate = 8000; this.state = 'running'; this.destination = new Node(this); clock.ctx = this; }
     get currentTime() { return clock.now; }
     get outputLatency() { return clock.latency; }
+    getOutputTimestamp() { return clock.stamp ? clock.stamp(clock.now) : { contextTime: 0, performanceTime: 0 }; }
     resume() { this.state = 'running'; return Promise.resolve(); }
     createBiquadFilter() { return Object.assign(new Node(this), { type: '', frequency: new Param(), gain: new Param(), Q: new Param() }); }
     createGain() { return Object.assign(new Node(this), { gain: new Param(1) }); }
@@ -57,6 +58,8 @@ export function installFakeAudio() {
       for (const f of due) f.fn(clock.now * 1000);
     }
   };
+  // the page is held up: audio time goes by, no timer or frame runs
+  clock.stall = (secs) => { clock.now += secs; };
   clock.reset = () => { clock.plucks = []; clock.clicks = []; clock.stops = []; };
   return clock;
 }

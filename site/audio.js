@@ -1,4 +1,5 @@
 // Plucked-string synth (Karplus-Strong) and a loop scheduler on the audio clock.
+import { rests } from './music.js';
 
 let ctx, bus, clickBus;
 const cache = new Map();
@@ -20,6 +21,20 @@ export function wake() {
   }
   if (ctx.state !== 'running') ctx.resume().catch(() => {});
   return ctx;
+}
+
+// The time on the audio clock of what comes out of the speaker now; everything shown while playing goes by this. currentTime
+// is ahead of it by the output latency (Bluetooth: a fifth of a second and more) and moves in steps of a whole buffer.
+// Browsers tell the delay in two ways and not every one tells it in both: outputLatency (not in Safari before 18.4), and
+// getOutputTimestamp, a moment on both clocks; the longer delay is taken, since the other one leaves something out. A timestamp
+// that can't be right (left over from before a pause, or counted from another start) is not used.
+export function heard() {
+  const now = ctx.currentTime, late = now - (ctx.outputLatency || ctx.baseLatency || 0);
+  let s = null;
+  try { s = ctx.getOutputTimestamp?.(); } catch {}
+  if (!(s?.contextTime > 0 && s.performanceTime > 0)) return late;
+  const t = s.contextTime + (performance.now() - s.performanceTime) / 1000;
+  return t <= now + 0.02 && t > now - 1 ? Math.min(t, late) : late;
 }
 
 function string(midi) {
@@ -105,7 +120,8 @@ export class Player {
   playing = false;
   bpm = 60;
 
-  // o: {ms (measures in playing order, see unroll), bpm, shift (capo), loop, count, countEvery, click, voices(vi)->bool, onSlice, onPass, onEnd, onCount}
+  // o: {ms (measures in playing order, see unroll), bpm, shift (capo), loop, count, countEvery, click, voices(vi)->bool, onSlice(m, s, k), onRest(m, t), onPass, onEnd, onCount}
+  // onSlice's k counts the slices in playing order; onRest: a printed rest at tick t of m where no voice has a note.
   // bpm counts beats of the piece's first meter (m.tempoBeat from resolve, whatever part is played). After a change of
   // meter the written note values keep their speed (ticks per second stay the same, so 2/4 -> 6/8 keeps the eighth),
   // and the click follows each measure's own beats; the count-in counts the first played measure's beats.
@@ -116,9 +132,10 @@ export class Player {
     this.bpm = o.bpm;
     this.beat = o.ms[0].tempoBeat || o.ms[0].met.beat;
     const ev = [], plan = tiePlan(o.ms);
-    let at = 0; // measures follow each other, so a repeated one comes again later
+    let at = 0, nth = 0; // measures follow each other, so a repeated one comes again later
     o.ms.forEach((m, k) => {
-      for (const s of m.slices) ev.push({ t: at + s.t, s, m, plan: plan[k] });
+      for (const s of m.slices) ev.push({ t: at + s.t, s, m, k: nth++, plan: plan[k] });
+      for (const t of rests(m)) ev.push({ t: at + t, m, rest: t });
       for (let b = 0; b < m.len - 1; b += m.met.beat) ev.push({ t: at + b, click: true, accent: b === 0 && !m.pickup });
       at += m.len;
     });
@@ -137,8 +154,11 @@ export class Player {
     this.#fill();
     const draw = () => {
       if (!this.playing) return;
-      const now = ctx.currentTime - (ctx.outputLatency || 0);
-      while (this.#queue.length && this.#queue[0].at <= now) this.#queue.shift().fn();
+      const q = this.#queue, now = heard();
+      while (q.length && q[0].at <= now) {
+        const x = q.shift();
+        if (!(x.move && q[0]?.move && q[0].at <= now)) x.fn(); // after a hiccup the cursor goes straight to where the music is
+      }
       this.#raf = requestAnimationFrame(draw);
     };
     this.#raf = requestAnimationFrame(draw);
@@ -174,8 +194,12 @@ export class Player {
         this.i = 0;
         continue;
       }
-      const e = list[this.i], at = this.zero + e.t / this.#rate();
-      if (at > ctx.currentTime + 0.25) return;
+      const e = list[this.i], now = ctx.currentTime;
+      let at = this.zero + e.t / this.#rate();
+      if (at > now + 0.25) return;
+      // The page was held up for longer than the look-ahead: the rest of the music moves up, sound and cursor alike.
+      // Otherwise everything overdue would sound at once, now.
+      if (at < now) { this.zero += now + 0.03 - at; at = now + 0.03; }
       this.cursor = at;
       this.i++;
       if (e.click) {
@@ -183,8 +207,9 @@ export class Player {
         if (e.count) this.#queue.push({ at, fn: () => o.onCount?.(e.count) });
         continue;
       }
+      if (e.rest != null) { this.#queue.push({ at, move: true, fn: () => o.onRest?.(e.m, e.rest) }); continue; }
       this.#sound(e.s, at, e.plan);
-      this.#queue.push({ at, fn: () => o.onSlice?.(e.m, e.s) });
+      this.#queue.push({ at, move: true, fn: () => o.onSlice?.(e.m, e.s, e.k) });
     }
   }
 

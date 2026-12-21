@@ -25,7 +25,8 @@ function play(o, secs) {
   const at = () => +(clock.now - t0).toFixed(4);
   const ok = p.start({
     loop: false, count: false, click: () => true, ...o,
-    onSlice: (m, s) => log.push({ k: 'slice', at: at(), m: m.id, t: s.t }),
+    onSlice: (m, s, n) => log.push({ k: 'slice', at: at(), m: m.id, t: s.t, n }),
+    onRest: (m, t) => log.push({ k: 'rest', at: at(), m: m.id, t }),
     onCount: (n) => log.push({ k: 'count', at: at(), n }),
     onPass: (n) => log.push({ k: 'pass', at: at(), n }),
     onEnd: () => log.push({ k: 'end', at: at() }),
@@ -288,6 +289,67 @@ test('output latency delays the callbacks, not the sound', () => {
   assert.ok(near(clock.plucks[0].at - r.t0, 0.12, 1e-6));
   assert.ok(near(r.of('slice')[0].at, 0.32, 1 / 60 + 1e-6), `slice at ${r.of('slice')[0].at}`);
   r.p.stop();
+});
+
+test('latency told only by getOutputTimestamp counts too, and the longer of the two delays is taken', () => {
+  const ms = piece('2/4', ['C5:4 D5:4']), first = (latency, stamp) => {
+    clock.latency = latency; clock.stamp = stamp;
+    const r = play({ ms, bpm: 60 }, 1);
+    clock.latency = 0; clock.stamp = null;
+    r.p.stop();
+    return r.of('slice')[0].at;
+  };
+  clock.advance(1); // the timestamp needs a clock that has run for a while
+  const behind = (s) => (now) => ({ contextTime: now - s, performanceTime: performance.now() });
+  assert.ok(near(first(0, behind(0.2)), 0.32, 1 / 60 + 0.005), 'only in the timestamp');
+  assert.ok(near(first(0.05, behind(0.2)), 0.32, 1 / 60 + 0.005), 'outputLatency leaves the Bluetooth part out');
+  assert.ok(near(first(0.2, behind(0)), 0.32, 1 / 60 + 0.005), 'the timestamp leaves it out');
+  // timestamps that can't be right: ahead of the clock, or left over from another start
+  assert.ok(near(first(0.05, behind(-3)), 0.17, 1 / 60 + 0.005), 'ahead of the clock');
+  assert.ok(near(first(0.05, () => ({ contextTime: 0.001, performanceTime: performance.now() })), 0.17, 1 / 60 + 0.005), 'counted from another start');
+  assert.ok(near(first(0.05, () => { throw new Error('no'); }), 0.17, 1 / 60 + 0.005), 'a timestamp that throws');
+});
+
+test('after the page was held up, the music goes on from where it was: nothing bunches up, and the cursor stays with it', () => {
+  const ms = piece('4/4', ['C5:8 D5:8 E5:8 F5:8 G5:8 A5:8 B5:8 C6:8']);
+  const r = play({ ms, bpm: 120 }, 0.5); // eighths every 0.25 s from 0.12; C, D and E are queued
+  const before = clock.plucks.length;
+  clock.stall(1); // longer than the look-ahead: F, G and A are overdue
+  clock.advance(3);
+  assert.deepEqual(clock.plucks.map((s) => s.midi), [60, 62, 64, 65, 67, 69, 71, 72], 'no note lost');
+  for (const s of clock.plucks) assert.ok(s.at >= s.made, `scheduled late: ${s.at} < ${s.made}`);
+  const at = clock.plucks.map((s) => s.at - r.t0);
+  assert.ok(at[before] >= 1.5, `the next note waits for the page: ${at}`);
+  roughly(at.slice(before).map((x) => x - at[before]), at.slice(before).map((_, i) => i * 0.25), 1e-6, 'even eighths again');
+  const slices = r.of('slice'), end = r.of('end')[0].at;
+  for (const s of slices.filter((x) => x.n >= before)) assert.ok(near(s.at, at[s.n], 1 / 60 + 1e-6), `cursor ${s.at}, sound ${at[s.n]}`);
+  assert.ok(near(end, at.at(-1) + 0.25, 1 / 60 + 1e-6), `end at ${end}`);
+});
+
+test('when several notes went by in one frame, the cursor goes straight to the last of them', () => {
+  const ms = piece('4/4', ['C5:16 D5:16 E5:16 F5:16 G5:4 A5:2']);
+  const r = play({ ms, bpm: 120 }, 0.13); // sixteenths every 0.125 s: C shown, D queued
+  clock.stall(0.13);
+  clock.advance(2);
+  assert.deepEqual(r.of('slice').map((x) => x.n), [0, 1, 2, 3, 4, 5]); // one behind is still shown
+  const q = play({ ms, bpm: 240 }, 0.13); // every 0.0625 s: C shown, D, E and F queued
+  clock.stall(0.2);
+  clock.advance(2);
+  assert.deepEqual(q.of('slice').map((x) => x.n), [0, 3, 4, 5]);
+});
+
+test('onSlice numbers the slices in playing order, also when a measure comes back', () => {
+  const ms = piece('2/4', ['C5:2', 'D5:4 E5:4']);
+  const r = play({ ms: [ms[0], ms[0], ms[1]], bpm: 60 }, 7);
+  assert.deepEqual(r.of('slice').map((x) => [x.m, x.n]), [['0.0', 0], ['0.0', 1], ['0.1', 2], ['0.1', 3]]);
+});
+
+test('rests: the cursor is told about a rest on its beat, but not under a note or for an invisible rest', () => {
+  const ms = piece('4/4', [['C5:4 r:4 D5:4 r:4', 's:4 s:4 r:4 C4:4'], 'r:4 s:4 E5:2']);
+  const r = play({ ms, bpm: 60 }, 9);
+  assert.deepEqual(r.of('rest').map((x) => [x.m, x.t]), [['0.0', Q], ['0.1', 0]]);
+  roughly(r.of('rest').map((x) => x.at), [1.12, 4.12], 1 / 60 + 1e-6, 'rest times');
+  assert.equal(clock.plucks.length, 4);
 });
 
 test('without Web Audio, start() returns false and pluck does nothing', async () => {
