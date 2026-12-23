@@ -107,7 +107,9 @@ export function drawScore(el, ms, o = {}) {
   const rowH = above + staffH + below + (staff && tab ? 10 : 0) + tabH + 12, H = rows.length * rowH + 4;
 
   const R = new F.Renderer(el, F.Renderer.Backends.SVG);
+  const own = el.style.width;
   R.resize(full * scale, H * scale);
+  el.style.width = own; // VexFlow gives el the width of the drawing, but the page decides it: the phone turns, a wide score scrolls in it
   const ctx = R.getContext();
   ctx.scale(scale, scale);
   ctx.setFillStyle('currentColor');

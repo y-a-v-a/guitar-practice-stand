@@ -192,7 +192,8 @@ test('notes are drawn in the music font, everything else in the font of the page
 });
 
 test('the first drawing already has its fonts: drawing again moves nothing', async () => {
-  const page = await env.open('/'); // the piece is opened straight from its address, so the drawing comes as early as it can
+  // fonts that take their time, as on a phone
+  const page = await env.open('/', { init: 'const load = FontFace.prototype.load; FontFace.prototype.load = function () { return new Promise((ok) => setTimeout(ok, 500)).then(() => load.call(this)); };' });
   const xs = await page.evaluate(async () => {
     const S = await import('/score.js'), M = await import('/music.js');
     const ms = M.assignTab(M.resolve([{ key: 3, time: '3/4', measures: [{ v: ['C#6:8 F5:8 G#5+B5:4 A5:4', 'A3:2.'] }, { v: ['D6:4 C#6:8 B5:8 A5:4', 'E3:2.'] }] }]));
@@ -203,6 +204,25 @@ test('the first drawing already has its fonts: drawing again moves nothing', asy
     return [first, draw()];
   });
   assert.equal(xs[0], xs[1]);
+});
+
+test('a score takes the width the page gives it, also after the page gets narrower or wider, and scrolls when it cannot fit', async () => {
+  const page = await env.open('/?mock');
+  await page.waitForSelector('.piece');
+  const r = await page.evaluate(async () => {
+    const M = await import('/music.js'), S = await import('/score.js');
+    const read = (measures) => M.assignTab(M.resolve([{ key: 2, time: '4/4', measures }]));
+    const four = read(Array.from({ length: 4 }, () => ({ v: ['D5:8 E5:8 F5:8 G5:8 A5:2'] }))), dense = read([{ v: [Array(32).fill('D5:32').join(' ')] }]);
+    const host = document.createElement('div'), el = document.createElement('div');
+    el.className = 'sheet';
+    host.append(el);
+    document.body.append(host);
+    const at = (w, ms) => { host.style.width = w + 'px'; const before = el.clientWidth; S.drawScore(el, ms, {}); return [before, el.clientWidth, Math.round(el.querySelector('svg').getBoundingClientRect().width) <= w, el.scrollWidth > el.clientWidth]; };
+    const out = [at(700, four), at(320, four), at(900, four), at(320, dense)];
+    host.remove();
+    return out;
+  });
+  assert.deepEqual(r, [[700, 700, true, false], [320, 320, true, false], [900, 900, true, false], [320, 320, false, true]]);
 });
 
 for (const [what, load] of [['fail to load', () => Promise.reject(new Error('blocked'))], ['never arrive', () => new Promise(() => {})]])
