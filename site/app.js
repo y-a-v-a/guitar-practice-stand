@@ -881,12 +881,12 @@ function accuracy(piece) {
   if (!piece.lines.some((l) => l.r0 && l.measures)) return '';
   const rep = R.report(piece), t = rep.total, box = h('div', { hidden: !ui.acc });
   const sentence = (c) => [`${c.right} of ${c.notes} ${c.notes === 1 ? 'note was' : 'notes were'} read right${c.pct == null ? '' : ` (${c.pct}%)`}`,
-    ...[[c.pitch, 'wrong pitch', 'wrong pitches'], [c.length, 'wrong length', 'wrong lengths'], [c.missing, 'note missed', 'notes missed'], [c.extra, 'extra note', 'extra notes'], [c.added, 'measure missed', 'measures missed'], [c.removed, 'extra measure', 'extra measures']]
+    ...[[c.pitch, 'wrong pitch', 'wrong pitches'], [c.length, 'wrong length or tie', 'wrong lengths or ties'], [c.missing, 'note missed', 'notes missed'], [c.extra, 'extra note', 'extra notes'], [c.added, 'measure missed', 'measures missed'], [c.removed, 'extra measure', 'extra measures']]
       .filter(([n]) => n).map(([n, one, more]) => `${n} ${n === 1 ? one : more}`)].join(', ');
   const [dl, copy, out] = offer('reading report', fileName(`reading ${piece.title || 'untitled'} ${day()}`, '.json'), 'application/json', () => JSON.stringify(R.report(piece), null, 1), 'repout');
   box.append(h('p', { class: 'small', style: 'margin-top:8px' }, 'This counts only what you corrected: a misread note you haven’t found yet still counts as right.'),
     ...rep.lines.filter((l) => R.fixed(l.counts)).map((l) => h('p', { class: 'small' }, `Line ${l.line}: ${sentence(l.counts)}.`)),
-    !rep.lines.every((l) => R.fixed(l.counts)) && h('p', { class: 'small' }, R.fixed(t) ? 'The other lines are as Claude read them.' : 'Nothing is corrected yet.'),
+    rep.lines.every((l) => R.fixed(l.counts)) ? '' : h('p', { class: 'small' }, R.fixed(t) ? 'The other lines are as Claude read them.' : 'Nothing is corrected yet.'),
     h('p', { class: 'small mut', style: 'margin-top:6px' }, 'The report has what Claude read and what you made of it, line by line, to help tune the reading.'), h('div', { class: 'row', style: 'margin-top:6px' }, dl, copy), out);
   const tog = btn('Reading accuracy', () => { ui.acc = !ui.acc; box.hidden = !ui.acc; tog.setAttribute('aria-expanded', String(ui.acc)); }, 'txt small', { 'aria-expanded': String(!!ui.acc) });
   return h('div', { id: 'acc', style: 'margin-top:10px' }, R.fixed(t) && h('p', { class: 'small' }, `Your corrections so far: ${sentence(t)}.`), tog, box);

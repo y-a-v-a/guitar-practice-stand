@@ -202,6 +202,16 @@ test('reading a line again replaces what was read with the new reading', async (
   assert.deepEqual(env.errors, []);
 });
 
+test('a corrected tie shows in the accuracy line, also when no line is left as Claude read it', async () => {
+  const r0 = { key: 0, time: '4/4', measures: [{ v: ['C5:2 E5:2'] }, { v: ['E5:1'] }], pv: PROMPT_VERSION };
+  const lines = [{ state: 'done', key: 0, time: '4/4', measures: [{ v: ['C5:2 E5:2_'] }, { v: ['E5:1'] }], r0 }];
+  const page = await env.open('/?mock#check-tied', { seed: [['piece-tied', { kind: 'piece', id: 'tied', title: 'Tied', composer: '', tempo: 80, tuning: 'std', size: 1, order: 'start', created: 9, lines }]] });
+  await page.click('#acc button:text-is("Reading accuracy")');
+  assert.equal(await page.innerText('#acc p:has-text("Your corrections")'), 'Your corrections so far: 2 of 3 notes were read right (67%), 1 wrong length or tie.');
+  assert.doesNotMatch(await page.innerText('#acc'), /false|undefined|other lines/);
+  assert.deepEqual(env.errors, []);
+});
+
 test('pieces not read by Claude have no accuracy section', async () => {
   const page = await env.open('/?mock');
   await page.waitForSelector('.piece:has-text("Romance")');
@@ -210,6 +220,30 @@ test('pieces not read by Claude have no accuracy section', async () => {
   await page.waitForSelector('.ln .sheet svg');
   assert.equal(await page.locator('#acc').count(), 0);
   assert.deepEqual(env.errors, []);
+});
+
+/* ---------- compare: ties ---------- */
+
+test('a tie dropped or added is one wrong length, on the note it starts from', () => {
+  const four = (ms) => line(ms, 0, '4/4'), of = (a, b, n, o) => { check(four(a), four(b), counts(o, n)); };
+  of([['E4:2 E4:2']], [['E4:2_ E4:2']], 2, { right: 1, length: 1 });
+  of([['E4:2_ E4:2']], [['E4:2 E4:2']], 2, { right: 1, length: 1 });
+  of([['E4:2_ E4:2']], [['E4:2_ E4:2']], 2, {});
+  of([['C5:2 E4:2'], ['E4:1']], [['C5:2 E4:2_'], ['E4:1']], 3, { right: 2, length: 1 }); // over a barline
+  of([['C5:2 E4:2']], [['C5:2 E4:2_']], 2, { right: 1, length: 1 }); // into the next line
+  of([['E4:4 E4:4 E4:4 E4:4']], [['E4:4 E4:4_ E4:4 E4:4']], 4, { right: 3, length: 1 });
+  of([['C4+E4:2 C4+G4:2']], [['C4+E4:2_ C4+G4:2']], 4, { right: 3, length: 1 }); // only the C goes on
+  of([['E4:4. E4:8 E4:2']], [['E4:4_ E4:4 E4:2']], 3, { right: 1, length: 2 }); // wrong length and tie: still one error a note
+});
+
+test('a tie that holds nothing is no error, and one wrong pitch beside a tie stays one error', () => {
+  const four = (ms) => line(ms, 0, '4/4'), of = (a, b, n, o) => { check(four(a), four(b), counts(o, n)); };
+  of([['E4:2_ F4:2']], [['E4:2 F4:2']], 2, {}); // such as a slur read as a tie
+  of([['E4:2_ r:2']], [['E4:2 r:2']], 1, {});
+  of([['E4:4_', 'C4:1']], [['E4:4', 'C4:1']], 2, {}); // stops before the end of the line
+  of([['E4:2_ F4:2']], [['E4:2_ E4:2']], 2, { right: 1, pitch: 1 });
+  of([['F4:2_ E4:2']], [['E4:2_ E4:2']], 2, { right: 1, pitch: 1 });
+  of([['E4:2_ E4:2']], [['E4:2_ F4:2']], 2, { right: 1, pitch: 1 });
 });
 
 /* ---------- compareSound ---------- */
