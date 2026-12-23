@@ -124,16 +124,29 @@ test('stems and beams: the upper voice up, the lower down, a voice alone by the 
   assert.deepEqual(env.errors, []);
 });
 
+test('a tuplet has its number on the side of the stems, with a bracket only when it has no beam', async () => {
+  const page = await env.open('/?mock');
+  await page.waitForSelector('.piece');
+  const look = (el) => {
+    const mid = (e) => { const b = e.getBoundingClientRect(); return b.top + b.height / 2; }, ys = [...el.querySelectorAll('.hit')].map(mid);
+    const t = el.querySelectorAll('.vf-tuplet');
+    return { n: t.length, side: [...t].map((g) => { const y = mid(g); return y < Math.min(...ys) ? 'above' : y > Math.max(...ys) ? 'below' : 'between'; }).join(' '), lines: [...t].map((g) => g.querySelectorAll('rect:not([opacity="0"])').length > 0).join(' ') };
+  };
+  const at = (...v) => drawn(page, { measures: [{ v }] }, { mode: 'staff' }, look);
+  assert.deepEqual(await at('E5:8t F5:8t G5:8t E5:4t F5:4t G5:4t E5:4', 's:1'), { n: 2, side: 'above above', lines: 'false true' });
+  assert.deepEqual(await at('s:1', 'C4:8t D4:8t E4:8t C4:2.'), { n: 1, side: 'below', lines: 'false' });
+});
+
 test('the staff lines have the quiet color, the notes the ink, in light and dark', async () => {
   const page = await env.open('/?mock');
   await page.waitForSelector('.piece');
   for (const theme of ['light', 'dark']) {
-    const c = await drawn(page, { key: 2, measures: [{ v: ['C6:4 E5:8 F5:8 G5:2'], bar: '|]' }] }, { mode: 'staff', theme }, `(el) => {
+    const c = await drawn(page, { key: 2, measures: [{ v: ['C6:4 E5:8 F5:8 G5:2'], bar: '|]' }] }, { mode: 'both' }, `(el) => {
       document.documentElement.dataset.theme = '${theme}';
       const paint = (sel, k) => [...new Set([...el.querySelectorAll(sel)].map((e) => getComputedStyle(e)[k]))].join(), probe = document.createElement('i'), want = (v) => { probe.style.color = 'var(' + v + ')'; el.append(probe); return getComputedStyle(probe).color; };
-      return { staff: paint('.vf-stave path', 'stroke'), stem: paint('.vf-stem path', 'stroke'), beam: paint('.vf-beam > path', 'fill'), head: paint('.vf-notehead path, .vf-notehead text', 'fill'), quiet: want('--staff'), ink: want('--ink') };
+      return { staff: paint('.vf-stave path', 'stroke'), stem: paint('.vf-stem path', 'stroke'), beam: paint('.vf-beam > path', 'fill'), head: paint('.vf-notehead path, .vf-notehead text', 'fill'), tab: paint('line', 'stroke'), thin: paint('line', 'strokeWidth'), quiet: want('--staff'), ink: want('--ink') };
     }`);
-    assert.equal(c.staff, c.quiet, theme);
+    assert.deepEqual([c.staff, c.tab, c.thin], [c.quiet, c.quiet, '0.3px'], theme);
     for (const k of ['stem', 'beam', 'head']) assert.equal(c[k], c.ink, `${k}, ${theme}`);
     assert.notEqual(c.quiet, c.ink);
   }
@@ -164,3 +177,40 @@ test('a finger on the glass reaches the note under it, on the staff and in the t
   assert.equal(await line.locator('.mhit').nth(1).getAttribute('class'), 'mhit on');
   assert.deepEqual(env.errors, []);
 });
+
+test('notes are drawn in the music font, everything else in the font of the page', async () => {
+  const page = await env.open('/?mock');
+  await page.waitForSelector('.piece');
+  const r = await drawn(page, { key: -3, measures: [{ v: ['B5=1!m:8 F#5:4. ~D5:16 E5:4t D5:4t C5:4t', 'r:4 C4:2.'], end: 1, pos: 'CIII' }] }, { mode: 'both' }, (el) => {
+    const music = [], text = [];
+    for (const t of el.querySelectorAll('text')) (/^[\ue000-\uf8ff]+$/.test(t.textContent) ? music : text).push([t.textContent, getComputedStyle(t).fontFamily]);
+    return { music: [...new Set(music.map((m) => m[1].split(',')[0]))], n: music.length, text: Object.fromEntries(text), ready: document.fonts.check('30px Bravura') };
+  });
+  assert.ok(r.ready && r.n > 12, JSON.stringify(r));
+  assert.deepEqual(r.music, ['Bravura']);
+  for (const t of ['1', 'm', 'T', 'CIII', '1.']) assert.match(r.text[t] || '', /^Figtree/, t);
+});
+
+test('the first drawing already has its fonts: drawing again moves nothing', async () => {
+  const page = await env.open('/'); // the piece is opened straight from its address, so the drawing comes as early as it can
+  const xs = await page.evaluate(async () => {
+    const S = await import('/score.js'), M = await import('/music.js');
+    const ms = M.assignTab(M.resolve([{ key: 3, time: '3/4', measures: [{ v: ['C#6:8 F5:8 G#5+B5:4 A5:4', 'A3:2.'] }, { v: ['D6:4 C#6:8 B5:8 A5:4', 'E3:2.'] }] }]));
+    const draw = () => { const el = document.createElement('div'); el.className = 'sheet'; el.style.width = '600px'; document.body.append(el); const d = S.drawScore(el, ms, {}), x = [...d.places.values()].map((p) => Math.round(p.x * 10)); el.remove(); return x.join(); };
+    const first = draw();
+    await document.fonts.ready;
+    await new Promise((ok) => setTimeout(ok, 200));
+    return [first, draw()];
+  });
+  assert.equal(xs[0], xs[1]);
+});
+
+for (const [what, load] of [['fail to load', () => Promise.reject(new Error('blocked'))], ['never arrive', () => new Promise(() => {})]])
+  test(`the app starts and draws when the music fonts ${what}`, async () => {
+    const page = await env.open('/?mock', { init: `FontFace.prototype.load = ${load}` });
+    await openExample(page);
+    await page.click('button:has-text("Check or correct notes")');
+    await page.waitForSelector('.ln .hit');
+    assert.ok((await page.locator('.ln .fret').count()) > 0);
+    assert.deepEqual(env.errors.filter((e) => !/FontLoadFailed|blocked/.test(e)), []);
+  });
