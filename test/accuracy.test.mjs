@@ -232,3 +232,35 @@ test('compareSound: wrong pitch, length, time, grace and measure are found and n
   assert.deepEqual(of([['~F5:8 F5:2 G5:4']]), [[4, 3, 0, 1, 0], 1]);
   assert.equal(compareSound(null, t).right, 0);
 });
+
+test('compareSound: a tie is one stroke that rings on, so a tie dropped or added is found', () => {
+  const of = (a, b, time = '4/4') => { const { wrong, pct, ...c } = compareSound(line(a, 0, time), line(b, 0, time)); assert.equal(wrong.length, c.length + c.missing + c.extra); return Object.values(c); };
+  // {notes, right, length, missing, extra}
+  assert.deepEqual(of([['E4:2 E4:2']], [['E4:2_ E4:2']]), [1, 0, 1, 0, 1]);
+  assert.deepEqual(of([['E4:2_ E4:2']], [['E4:2 E4:2']]), [2, 0, 1, 1, 0]);
+  assert.deepEqual(of([['E4:1']], [['E4:2_ E4:4_ E4:4']]), [1, 1, 0, 0, 0]); // written another way, the same sound
+  assert.deepEqual(of([['C5:2 E4:2'], ['E4:1']], [['C5:2 E4:2_'], ['E4:1']]), [2, 1, 1, 0, 1]); // over a barline
+  assert.deepEqual(of([['C4+E4:2_ C4+G4:2']], [['C4+E4:2_ C4+G4:2']]), [3, 3, 0, 0, 0]); // only the C goes on
+  assert.deepEqual(of([['E4:2_ F4:2']], [['E4:2 F4:2']]), [2, 2, 0, 0, 0]); // a tie to another pitch holds nothing
+  // held in one voice and struck in the other: it is struck
+  assert.deepEqual(of([['E4:2_ E4:2', 's:2 E4:2']], [['E4:2_ E4:2', 's:2 E4:2']]), [2, 2, 0, 0, 0]);
+});
+
+test('compareSound: a tie into the next line counts too, though a line is compared on its own', () => {
+  const of = (a, b) => { const { wrong, pct, ...c } = compareSound(line(a, 0, '4/4'), line(b, 0, '4/4')); return [Object.values(c), wrong]; };
+  assert.deepEqual(of([['C5:2 E4:2_']], [['C5:2 E4:2_']]), [[2, 2, 0, 0, 0], []]);
+  assert.deepEqual(of([['C5:2 E4:4_ E4:4_']], [['C5:2 E4:2_']]), [[2, 2, 0, 0, 0], []]);
+  const [c, wrong] = of([['C5:2 E4:2']], [['C5:2 E4:2_']]);
+  assert.deepEqual(c, [2, 1, 1, 0, 0]);
+  assert.match(wrong[0], /not into the next line$/);
+  assert.deepEqual(of([['C5:2 E4:4_', 'C4:1']], [['C5:2 E4:4', 'C4:1']])[0], [3, 3, 0, 0, 0]); // it doesn't reach the end of the line
+});
+
+test('compareSound: grace notes are heard one after another, so how many and in what order counts', () => {
+  const of = (a, b) => { const { wrong, pct, ...c } = compareSound(line([[a]], 0, '4/4'), line([[b]], 0, '4/4')); return Object.values(c); };
+  assert.deepEqual(of('~D4:8 E4:1', '~D4:8 ~D4:8 E4:1'), [3, 2, 0, 1, 0]);
+  assert.deepEqual(of('~D4:8 ~D4:8 E4:1', '~D4:8 E4:1'), [2, 2, 0, 0, 1]);
+  assert.deepEqual(of('~F4:8 ~D4:8 E4:1', '~D4:8 ~F4:8 E4:1'), [3, 1, 0, 2, 2]);
+  assert.deepEqual(of('~D4:8 ~F4:8 E4:1', '~D4:8 ~F4:8 E4:1'), [3, 3, 0, 0, 0]);
+  assert.deepEqual(of('~D4:8 ~F4:8 E4:1', '~D4:16 ~F4:16 E4:1'), [3, 3, 0, 0, 0]); // how a grace is written makes no sound
+});
