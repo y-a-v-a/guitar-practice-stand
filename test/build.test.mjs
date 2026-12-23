@@ -21,7 +21,7 @@ test('the build is one file with everything inlined', () => {
   assert.ok(!html.includes('src="app.js"') && !html.includes('src="vexflow.js"'), 'no script is loaded from a file');
   assert.ok(!/<script[^>]+src=/.test(html), 'no external script at all');
   assert.ok(html.includes('<head>'), 'the dev server injects the mock host after a literal <head>');
-  assert.ok(html.includes('Vex.Flow') || html.includes('VexFlow'), 'vexflow is inside');
+  assert.ok(html.includes('VexFlow 5.12.0') && html.includes('data:font/woff2'), 'vexflow is inside, with its fonts');
   // inlined code must not end its own script element early
   const scripts = html.split(/<script[^>]*>/).length - 1, ends = html.split('</script>').length - 1;
   assert.equal(scripts, ends);
