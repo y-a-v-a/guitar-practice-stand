@@ -161,6 +161,7 @@ export function drawScore(el, ms, o = {}) {
           const n = m.voices.flatMap((v) => v.events).filter((e) => e.t === t && e.rest && !e.space).map((e) => b.at.get(e)).find((q) => q?.getNoteHeadBeginX);
           if (n) places.set(m.id + ':' + t, { x: (n.getNoteHeadBeginX() + n.getNoteHeadEndX()) / 2, y: y0 + 4, row: ri });
         }
+        const shown = new Map(); // tab: tick:string -> what is drawn there, so a note two voices share has one fret
         for (const v of m.voices) for (const ev of v.events) {
           const n = b.at.get(ev);
           if (!n || ev.rest || !n.refs) continue;
@@ -180,7 +181,16 @@ export function drawScore(el, ms, o = {}) {
             const tied = ref.heldOver && ids.has(ref.tieFrom); // a tie from outside what is drawn shows its fret, in brackets
             if (tab && ref.str && !tied) {
               const ty = tabTop + (ref.str - 1) * gap, t = ref.heldOver ? `(${ref.fret})` : String(ref.fret), tw = t.length * 7 + 5;
-              over.append(svg('rect', { x: cx - tw / 2, y: ty - 6, width: tw, height: 12, class: sel ? 'tsel' : 'tbg' }), svg('text', { x: cx, y: ty + 4.3, class: 'fret' + (sel ? ' on' : ''), opacity: quiet ? 0.3 : null }, t));
+              const spot = ev.t + ':' + ref.str, was = shown.get(spot);
+              if (was) {
+                if (!quiet) was.fret.removeAttribute('opacity');
+                if (!ref.heldOver) was.fret.textContent = t;
+                if (sel) { was.back.setAttribute('class', 'tsel'); was.fret.setAttribute('class', 'fret on'); }
+              } else {
+                const back = svg('rect', { x: cx - tw / 2, y: ty - 6, width: tw, height: 12, class: sel ? 'tsel' : 'tbg' }), fret = svg('text', { x: cx, y: ty + 4.3, class: 'fret' + (sel ? ' on' : ''), opacity: quiet ? 0.3 : null }, t);
+                shown.set(spot, { back, fret });
+                over.append(back, fret);
+              }
               if (ref.rh) over.append(svg('text', { x: cx, y: tabTop + gap * 5 + 17 + (ref.rh === 'p' && rh && ev.vi ? 10 : 0), class: 'rh' }, ref.rh));
             }
             if (o.onNote) {

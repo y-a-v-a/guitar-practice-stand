@@ -454,3 +454,9 @@ test('how many images a line is read from: the strip, three enlargements, and th
   }
   assert.deepEqual(env.errors, []);
 });
+
+test('the check view shows no stray "false" beside a line that has nothing to report', async () => {
+  const page = await env.open('/?mock#check-plain', { seed: [['piece-plain', { kind: 'piece', id: 'plain', title: 'Plain', composer: '', tempo: 80, tuning: 'std', size: 0, order: 'start', created: 1, rev: 1, lines: [{ state: 'done', key: 0, time: '3/4', measures: [{ v: ['C5:2.'] }] }] }]] });
+  await page.waitForSelector('.sheet svg');
+  assert.doesNotMatch(await page.textContent('#main'), /false|undefined|null/);
+});

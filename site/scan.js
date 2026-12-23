@@ -90,23 +90,56 @@ export function findLines(page) {
   const N = 20, sw = W / N, rows = Array.from({ length: N }, () => new Float32Array(H));
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (run[y * W + x]) rows[(x / sw) | 0][y]++;
   const peak = rows.map((r) => r.map((v, y) => Math.min(sw, v + (r[y - 1] || 0) + (r[y + 1] || 0))));
-  const staff = (r, y, g) => { const v = []; for (let k = -2; k <= 2; k++) v.push(r[Math.round(y + k * g)] || 0); v.sort((p, q) => p - q); return v[1] < sw * 0.4 ? 0 : (2 * v[0] + v[1]) / 3; };
+  // The music is on paper, so nothing is looked for where it is much darker than the brightest parts: a dark table around the page.
+  // The limit is low enough for a page half in shadow.
+  const BH = 12, light = Array.from({ length: N }, (_, i) => Float32Array.from({ length: Math.ceil(H / BH) }, (_, b) => {
+    const v = [];
+    for (let y = b * BH; y < Math.min(H, (b + 1) * BH); y += 2) for (let x = Math.ceil(i * sw); x < Math.min(W, (i + 1) * sw); x += 3) v.push(lum[y * W + x]);
+    return v.sort((p, q) => p - q)[(v.length * 0.8) | 0] || 0;
+  }));
+  const bright = light.flatMap((l) => [...l]).sort((p, q) => p - q)[(N * Math.ceil(H / BH) * 0.95) | 0];
+  const paper = (i, y) => light[i][(y / BH) | 0] > bright * 0.38;
+  // Wood grain around the page has dark rows at staff distance too, but as many in between them; between staff lines it is bare but for
+  // beams, which fill a space or two. The ink in the k emptiest of the four spaces, as a part of the ink on the lines:
+  const between = (i, y, g, k = 2) => {
+    let on = 0, sum = 0;
+    const off = [];
+    for (let j = -2; j <= 2; j++) { on += peak[i][Math.round(y + j * g)] || 0; if (j < 2) off.push(rows[i][Math.round(y + (j + 0.5) * g)] || 0); }
+    off.sort((p, q) => p - q);
+    for (let j = 0; j < k; j++) sum += off[j];
+    return on ? (sum * 5) / (on * k) : 1;
+  };
+  const staff = (i, y, g) => { const r = peak[i], v = []; for (let k = -2; k <= 2; k++) v.push(r[Math.round(y + k * g)] || 0); v.sort((p, q) => p - q); return v[1] < sw * 0.4 || !paper(i, y) || between(i, y, g) > 0.15 ? 0 : (2 * v[0] + v[1]) / 3; };
   let gap = 8, top = -1;
   for (let g = 5; g <= 24; g += 0.5) {
+    // only what goes on at about the same height in the slices on both sides: a staff does, chance rows in wood grain rarely
+    const v = rows.map((_, i) => Float32Array.from({ length: H }, (_, y) => { const q = y < 2 * g || y >= H - 2 * g ? 0 : staff(i, y, g); return q > sw * 0.6 ? q : 0; }));
+    const near = (i, y) => { for (let d = Math.ceil(-g * 0.2); d <= g * 0.2; d++) if (v[i][y + d]) return true; return false; };
     let s = 0;
-    for (const r of peak) for (let y = Math.ceil(2 * g); y < H - 2 * g; y++) { const v = staff(r, y, g); if (v > sw * 0.6) s += v; }
+    for (let i = 1; i < N - 1; i++) for (let y = 0; y < H; y++) if (v[i][y] && near(i - 1, y) && near(i + 1, y)) s += v[i][y];
     if (s > top * 1.04) { top = s; gap = g; }
   }
   const paths = [];
-  peak.forEach((r, i) => {
-    const v = Array.from({ length: H }, (_, y) => staff(r, y, gap)), found = [];
+  peak.forEach((_, i) => {
+    const v = Array.from({ length: H }, (_, y) => staff(i, y, gap)), found = [];
     for (const y of [...v.keys()].filter((q) => v[q]).sort((p, q) => v[q] - v[p])) if (found.every((f) => Math.abs(f - y) > gap * 5)) found.push(y);
     for (const y of found) {
       const p = paths.filter((q) => i > q.at(-1)[0] && i - q.at(-1)[0] < 6 && Math.abs(q.at(-1)[1] - y) < gap * 1.3).sort((q, t) => Math.abs(q.at(-1)[1] - y) - Math.abs(t.at(-1)[1] - y))[0];
       p ? p.push([i, y]) : paths.push([[i, y]]);
     }
   });
-  const staves = paths.filter((p) => p.length >= N * 0.3).map((p) => {
+  const mean = (p, f) => p.reduce((s, q, j) => s + f(q, j), 0) / p.length;
+  // A staff bends gently, as the paper does, has few slices missing and is bare between its lines; grain hops, stops and is not. In real
+  // photos staves bent 0.29 of a space at most, the tables around them mostly over 0.4. A short one, such as a last line, looks more
+  // like chance: it has to be cleaner and to start at the left where the long ones do. Too strict loses a line, which is worse than a
+  // box too many.
+  const slope = (p, j) => (p[j][1] - p[j - 1][1]) / (p[j][0] - p[j - 1][0]);
+  const bend = (p) => mean(p, (_, j) => (j > 1 ? Math.abs(slope(p, j) - slope(p, j - 1)) : 0)) / gap;
+  const whole = (p) => p.length / (p.at(-1)[0] - p[0][0] + 1), ink = (p, k) => mean(p, ([i, y]) => between(i, y, gap, k));
+  const long = paths.filter((p) => p.length >= N * 0.6 && bend(p) < 0.65 && whole(p) > 0.65 && ink(p, 2) < 0.05 && ink(p, 4) < 0.35);
+  const left = long.length ? Math.max(...long.map((p) => p[0][0])) + 1 : N;
+  const short = paths.filter((p) => p.length >= N * 0.3 && p.length < N * 0.6 && bend(p) < 0.35 && whole(p) > 0.8 && p[0][0] <= left && ink(p, 4) < 0.06);
+  const staves = [...long, ...short].map((p) => {
     const n = p.length, mx = p.reduce((s, q) => s + q[0], 0) / n, my = p.reduce((s, q) => s + q[1], 0) / n;
     const k = p.reduce((s, q) => s + (q[0] - mx) * (q[1] - my), 0) / (p.reduce((s, q) => s + (q[0] - mx) ** 2, 0) || 1);
     return { y: my + k * ((N - 1) / 2 - mx), k: k / sw, n };

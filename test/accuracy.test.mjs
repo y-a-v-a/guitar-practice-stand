@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { compare, sum, report } from '../site/accuracy.js';
+import { compare, compareSound, sum, report } from '../site/accuracy.js';
 import { PROMPT_VERSION } from '../site/prompts.js';
 import { useBrowser, readPhoto, noOverflow } from './browser.mjs';
 
@@ -210,4 +210,25 @@ test('pieces not read by Claude have no accuracy section', async () => {
   await page.waitForSelector('.ln .sheet svg');
   assert.equal(await page.locator('#acc').count(), 0);
   assert.deepEqual(env.errors, []);
+});
+
+/* ---------- compareSound ---------- */
+
+test('compareSound: the voices may be split another way, and a note two voices share counts once', () => {
+  const asPrinted = line([['s:4 D5+F5:4 B4+G5:4', 'D5+F5+C6:8 B4+D5+G5:8 A4:4 E4:4']], 2), other = line([['D5+F5+C6:8 B4+D5+G5:8 D5+F5:4 B4+G5:4', 's:4 A4:4 E4:4']], 2);
+  assert.ok(compare(other, asPrinted).pct < 100);
+  const { wrong, ...c } = compareSound(other, asPrinted);
+  assert.deepEqual(c, { notes: 12, right: 12, length: 0, missing: 0, extra: 0, pct: 100 });
+  assert.deepEqual(wrong, []);
+  const shared = line([['E5:2 E5:4', 's:4 F4:2', 'E5:8 C5:8 F4:8 C5:8 E5:8 C5:8']], 2), once = line([['E5:2 E5:4', 's:8 C5:8 F4:2', 's:4 s:8 C5:8 s:8 C5:8']], 2);
+  assert.equal(compareSound(once, shared).pct, 100);
+});
+
+test('compareSound: wrong pitch, length, time, grace and measure are found and named', () => {
+  const t = line([['~F5:8 F5:2 G5:4'], ['A5:2.']], -1), of = (ms) => { const { wrong, pct, ...c } = compareSound(line(ms, -1), t); return [Object.values(c), wrong.length]; };
+  assert.deepEqual(of([['~F5:8 F5:2 A5:4'], ['A5:2.']]), [[4, 3, 0, 1, 1], 2]);
+  assert.deepEqual(of([['~F5:8 F5:2 G5:4'], ['A5:2']]), [[4, 3, 1, 0, 0], 1]);
+  assert.deepEqual(of([['F5:4 G5:2'], ['A5:2.']]), [[4, 1, 1, 2, 1], 4]);
+  assert.deepEqual(of([['~F5:8 F5:2 G5:4']]), [[4, 3, 0, 1, 0], 1]);
+  assert.equal(compareSound(null, t).right, 0);
 });

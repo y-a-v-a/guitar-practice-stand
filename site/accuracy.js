@@ -85,6 +85,36 @@ export function compare(r0, now) {
   return { ...n, pct: pct(n) };
 }
 
+// Another count of the same, by what is heard: each note as start, pitch and length, whichever voice it is written in, and a note
+// two voices share only once (at its longest). For a reading against a transcription made apart from it, where the voices may be
+// split another way and still be right. Measures are lined up in order. {notes, right, length, missing, extra, pct, wrong: [text]}
+export function compareSound(r0, now) {
+  const heard = (line) => {
+    let ms = [];
+    try { ms = resolve([{ key: line?.key, time: line?.time, measures: Array.isArray(line?.measures) ? line.measures : [] }]); } catch { ms = []; }
+    return ms.map((m) => {
+      const out = new Map(), put = (k, ticks) => out.set(k, Math.max(out.get(k) ?? 0, Math.round(ticks)));
+      for (const v of m.voices) for (const e of v.events) {
+        for (const g of e.graces) for (const n of g.notes) put(`grace ${n.midi} at ${e.t}`, 0);
+        if (!e.rest) for (const n of e.notes) put(`${n.midi} at ${Math.round(e.t)}`, e.ticks);
+      }
+      return out;
+    });
+  };
+  const a = heard(r0), b = heard(now), n = { notes: 0, right: 0, length: 0, missing: 0, extra: 0 }, wrong = [];
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const o = a[i] || new Map(), c = b[i] || new Map();
+    for (const [k, ticks] of c) {
+      n.notes++;
+      if (!o.has(k)) { n.missing++; wrong.push(`measure ${i + 1}: missed ${k}`); }
+      else if (o.get(k) !== ticks) { n.length++; wrong.push(`measure ${i + 1}: ${k} lasts ${o.get(k)}, not ${ticks}`); }
+      else n.right++;
+    }
+    for (const k of o.keys()) if (!c.has(k)) { n.extra++; wrong.push(`measure ${i + 1}: extra ${k}`); }
+  }
+  return { ...n, pct: pct(n), wrong };
+}
+
 export function sum(list) {
   const n = ZERO();
   for (const c of list) for (const k of Object.keys(n)) n[k] += c?.[k] || 0;

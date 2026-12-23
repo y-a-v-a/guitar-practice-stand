@@ -68,3 +68,28 @@ test('the cursor stops at a rest that is drawn, and stays where it was for one t
   assert.equal(x.space, x.e);
   assert.deepEqual(env.errors, []);
 });
+
+test('a note two voices share has one fret in the tab, bright while either voice is, and marked when either is picked', async () => {
+  const page = await env.open('/?mock');
+  await page.waitForSelector('.piece');
+  const r = await page.evaluate(async () => {
+    const M = await import('/music.js'), S = await import('/score.js'), A = await import('/audio.js');
+    const look = (o) => {
+      const ms = A.joinTies(M.assignTab(M.resolve([{ key: 2, time: '3/4', measures: [{ v: ['E5:2 E5:4', 's:4 F4:2', 'E5:8 C5:8 F4:8 C5:8 E5:8 C5:8'] }] }]))), el = document.createElement('div');
+      el.style.width = '700px';
+      document.body.append(el);
+      S.drawScore(el, ms, o);
+      const f = [...el.querySelectorAll('text.fret')], out = { frets: f.map((t) => t.textContent).sort(), dim: f.filter((t) => t.getAttribute('opacity')).length, on: el.querySelectorAll('text.fret.on').length, box: el.querySelectorAll('rect.tsel').length, hits: el.querySelectorAll('.hit').length };
+      el.remove();
+      return out;
+    };
+    const tap = { onNote() {} }, sel = (vi) => ({ sel: { li: 0, mi: 0, vi, ti: 0, ni: 0 } });
+    return { plain: look(tap), melody: look({ quiet: (vi) => vi === 2 }), arpeggio: look({ quiet: (vi) => vi !== 2 }), first: look(sel(0)), second: look(sel(2)) };
+  });
+  assert.deepEqual(r.plain.frets, ['0', '0', '2', '2', '2', '4']);
+  assert.equal(r.plain.hits, 18); // both voices can still be tapped, on the staff and in the tab
+  assert.equal(r.melody.dim, 3);
+  assert.equal(r.arpeggio.dim, 0);
+  for (const x of [r.first, r.second]) assert.deepEqual([x.on, x.box], [1, 1]);
+  assert.deepEqual(env.errors, []);
+});

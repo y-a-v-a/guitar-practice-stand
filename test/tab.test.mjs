@@ -462,3 +462,19 @@ test('speed: a dense 100-measure piece is resolved and tabbed well under a secon
     assert.ok(took < 1500, `took ${took.toFixed(0)} ms`);
   }
 });
+
+/* ---------- a notehead shared by two voices, as in most printed guitar music ---------- */
+
+test('a printed finger counts whichever of the two voices sharing the note carries it', () => {
+  for (const v of [['F5=1:2.', 'F5:8 C5=1:8 A#4=2:8 C5:8 F4=3:8 A4:8'], ['F5:2.', 'F5=1:8 C5=1:8 A#4=2:8 C5:8 F4=3:8 A4:8']]) {
+    const m = assignTab(resolve([{ key: 2, time: '3/4', measures: [{ v }] }]))[0];
+    assert.deepEqual(m.issues, [], v[0]);
+    for (const n of m.slices[0].notes) assert.equal(n.fin, 1, v[0]);
+  }
+});
+
+test('a grace note before a chord goes on the string of the chord note it leads to', () => {
+  const m = assignTab(resolve([{ key: -1, time: '3/4', measures: [{ v: ['~D4:8 D3+D4:2.'] }] }], 'dropD'), 'dropD')[0], ev = m.voices[0].events[0];
+  const g = ev.graces[0].notes[0], main = ev.notes.find((n) => n.midi === g.midi);
+  assert.deepEqual([g.str, g.fret], [main.str, main.fret]);
+});
