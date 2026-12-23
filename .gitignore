@@ -2,3 +2,6 @@ node_modules/
 dist/
 .DS_Store
 .claude/worktrees/
+# real scores: the photos hold their location, and the pages are under copyright
+test/fixtures/IMG_*
+test/fixtures/real/

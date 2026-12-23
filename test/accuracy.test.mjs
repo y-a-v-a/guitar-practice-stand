@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { compare, sum, report } from '../site/accuracy.js';
+import { compare, compareSound, sum, report } from '../site/accuracy.js';
 import { PROMPT_VERSION } from '../site/prompts.js';
 import { useBrowser, readPhoto, noOverflow } from './browser.mjs';
 
@@ -202,6 +202,16 @@ test('reading a line again replaces what was read with the new reading', async (
   assert.deepEqual(env.errors, []);
 });
 
+test('a corrected tie shows in the accuracy line, also when no line is left as Claude read it', async () => {
+  const r0 = { key: 0, time: '4/4', measures: [{ v: ['C5:2 E5:2'] }, { v: ['E5:1'] }], pv: PROMPT_VERSION };
+  const lines = [{ state: 'done', key: 0, time: '4/4', measures: [{ v: ['C5:2 E5:2_'] }, { v: ['E5:1'] }], r0 }];
+  const page = await env.open('/?mock#check-tied', { seed: [['piece-tied', { kind: 'piece', id: 'tied', title: 'Tied', composer: '', tempo: 80, tuning: 'std', size: 1, order: 'start', created: 9, lines }]] });
+  await page.click('#acc button:text-is("Reading accuracy")');
+  assert.equal(await page.innerText('#acc p:has-text("Your corrections")'), 'Your corrections so far: 2 of 3 notes were read right (67%), 1 wrong length or tie.');
+  assert.doesNotMatch(await page.innerText('#acc'), /false|undefined|other lines/);
+  assert.deepEqual(env.errors, []);
+});
+
 test('pieces not read by Claude have no accuracy section', async () => {
   const page = await env.open('/?mock');
   await page.waitForSelector('.piece:has-text("Romance")');
@@ -210,4 +220,93 @@ test('pieces not read by Claude have no accuracy section', async () => {
   await page.waitForSelector('.ln .sheet svg');
   assert.equal(await page.locator('#acc').count(), 0);
   assert.deepEqual(env.errors, []);
+});
+
+/* ---------- compare: ties ---------- */
+
+test('a tie dropped or added is one wrong length, on the note it starts from', () => {
+  const four = (ms) => line(ms, 0, '4/4'), of = (a, b, n, o) => { check(four(a), four(b), counts(o, n)); };
+  of([['E4:2 E4:2']], [['E4:2_ E4:2']], 2, { right: 1, length: 1 });
+  of([['E4:2_ E4:2']], [['E4:2 E4:2']], 2, { right: 1, length: 1 });
+  of([['E4:2_ E4:2']], [['E4:2_ E4:2']], 2, {});
+  of([['C5:2 E4:2'], ['E4:1']], [['C5:2 E4:2_'], ['E4:1']], 3, { right: 2, length: 1 }); // over a barline
+  of([['C5:2 E4:2']], [['C5:2 E4:2_']], 2, { right: 1, length: 1 }); // into the next line
+  of([['E4:4 E4:4 E4:4 E4:4']], [['E4:4 E4:4_ E4:4 E4:4']], 4, { right: 3, length: 1 });
+  of([['C4+E4:2 C4+G4:2']], [['C4+E4:2_ C4+G4:2']], 4, { right: 3, length: 1 }); // only the C goes on
+  of([['E4:4. E4:8 E4:2']], [['E4:4_ E4:4 E4:2']], 3, { right: 1, length: 2 }); // wrong length and tie: still one error a note
+});
+
+test('a tie that holds nothing is no error, and one wrong pitch beside a tie stays one error', () => {
+  const four = (ms) => line(ms, 0, '4/4'), of = (a, b, n, o) => { check(four(a), four(b), counts(o, n)); };
+  of([['E4:2_ F4:2']], [['E4:2 F4:2']], 2, {}); // such as a slur read as a tie
+  of([['E4:2_ r:2']], [['E4:2 r:2']], 1, {});
+  of([['E4:4_', 'C4:1']], [['E4:4', 'C4:1']], 2, {}); // stops before the end of the line
+  of([['E4:2_ F4:2']], [['E4:2_ E4:2']], 2, { right: 1, pitch: 1 });
+  of([['F4:2_ E4:2']], [['E4:2_ E4:2']], 2, { right: 1, pitch: 1 });
+  of([['E4:2_ E4:2']], [['E4:2_ F4:2']], 2, { right: 1, pitch: 1 });
+});
+
+test('ties are found in a line that doesn\'t say its meter, as every line after the first', () => {
+  const read = [['C5:2.'], ['C5:2 E5:4'], ['E5:2 G5:4']], over = [['C5:2.'], ['C5:2 E5:4_'], ['E5:2 G5:4']], on = [['C5:2.'], ['C5:2 E5:4'], ['E5:2 G5:4_']];
+  for (const time of ['3/4', undefined]) {
+    const l = (ms) => ({ key: 0, time, measures: ms.map((v) => ({ v })) });
+    check(l(read), l(over), counts({ right: 4, length: 1 }, 5));
+    check(l(read), l(on), counts({ right: 4, length: 1 }, 5));
+    const { wrong, ...c } = compareSound(l(read), l(over));
+    assert.deepEqual(c, { notes: 4, right: 3, length: 1, missing: 0, extra: 1, pct: 75 }, String(time));
+    assert.match(compareSound(l(read), l(on)).wrong.join(), /not into the next line$/);
+  }
+});
+
+/* ---------- compareSound ---------- */
+
+test('compareSound: the voices may be split another way, and a note two voices share counts once', () => {
+  const asPrinted = line([['s:4 D5+F5:4 B4+G5:4', 'D5+F5+C6:8 B4+D5+G5:8 A4:4 E4:4']], 2), other = line([['D5+F5+C6:8 B4+D5+G5:8 D5+F5:4 B4+G5:4', 's:4 A4:4 E4:4']], 2);
+  assert.ok(compare(other, asPrinted).pct < 100);
+  const { wrong, ...c } = compareSound(other, asPrinted);
+  assert.deepEqual(c, { notes: 12, right: 12, length: 0, missing: 0, extra: 0, pct: 100 });
+  assert.deepEqual(wrong, []);
+  const shared = line([['E5:2 E5:4', 's:4 F4:2', 'E5:8 C5:8 F4:8 C5:8 E5:8 C5:8']], 2), once = line([['E5:2 E5:4', 's:8 C5:8 F4:2', 's:4 s:8 C5:8 s:8 C5:8']], 2);
+  assert.equal(compareSound(once, shared).pct, 100);
+});
+
+test('compareSound: wrong pitch, length, time, grace and measure are found and named', () => {
+  const t = line([['~F5:8 F5:2 G5:4'], ['A5:2.']], -1), of = (ms) => { const { wrong, pct, ...c } = compareSound(line(ms, -1), t); return [Object.values(c), wrong.length]; };
+  assert.deepEqual(of([['~F5:8 F5:2 A5:4'], ['A5:2.']]), [[4, 3, 0, 1, 1], 2]);
+  assert.deepEqual(of([['~F5:8 F5:2 G5:4'], ['A5:2']]), [[4, 3, 1, 0, 0], 1]);
+  assert.deepEqual(of([['F5:4 G5:2'], ['A5:2.']]), [[4, 1, 1, 2, 1], 4]);
+  assert.deepEqual(of([['~F5:8 F5:2 G5:4']]), [[4, 3, 0, 1, 0], 1]);
+  assert.equal(compareSound(null, t).right, 0);
+});
+
+test('compareSound: a tie is one stroke that rings on, so a tie dropped or added is found', () => {
+  const of = (a, b, time = '4/4') => { const { wrong, pct, ...c } = compareSound(line(a, 0, time), line(b, 0, time)); assert.equal(wrong.length, c.length + c.missing + c.extra); return Object.values(c); };
+  // {notes, right, length, missing, extra}
+  assert.deepEqual(of([['E4:2 E4:2']], [['E4:2_ E4:2']]), [1, 0, 1, 0, 1]);
+  assert.deepEqual(of([['E4:2_ E4:2']], [['E4:2 E4:2']]), [2, 0, 1, 1, 0]);
+  assert.deepEqual(of([['E4:1']], [['E4:2_ E4:4_ E4:4']]), [1, 1, 0, 0, 0]); // written another way, the same sound
+  assert.deepEqual(of([['C5:2 E4:2'], ['E4:1']], [['C5:2 E4:2_'], ['E4:1']]), [2, 1, 1, 0, 1]); // over a barline
+  assert.deepEqual(of([['C4+E4:2_ C4+G4:2']], [['C4+E4:2_ C4+G4:2']]), [3, 3, 0, 0, 0]); // only the C goes on
+  assert.deepEqual(of([['E4:2_ F4:2']], [['E4:2 F4:2']]), [2, 2, 0, 0, 0]); // a tie to another pitch holds nothing
+  // held in one voice and struck in the other: it is struck
+  assert.deepEqual(of([['E4:2_ E4:2', 's:2 E4:2']], [['E4:2_ E4:2', 's:2 E4:2']]), [2, 2, 0, 0, 0]);
+});
+
+test('compareSound: a tie into the next line counts too, though a line is compared on its own', () => {
+  const of = (a, b) => { const { wrong, pct, ...c } = compareSound(line(a, 0, '4/4'), line(b, 0, '4/4')); return [Object.values(c), wrong]; };
+  assert.deepEqual(of([['C5:2 E4:2_']], [['C5:2 E4:2_']]), [[2, 2, 0, 0, 0], []]);
+  assert.deepEqual(of([['C5:2 E4:4_ E4:4_']], [['C5:2 E4:2_']]), [[2, 2, 0, 0, 0], []]);
+  const [c, wrong] = of([['C5:2 E4:2']], [['C5:2 E4:2_']]);
+  assert.deepEqual(c, [2, 1, 1, 0, 0]);
+  assert.match(wrong[0], /not into the next line$/);
+  assert.deepEqual(of([['C5:2 E4:4_', 'C4:1']], [['C5:2 E4:4', 'C4:1']])[0], [3, 3, 0, 0, 0]); // it doesn't reach the end of the line
+});
+
+test('compareSound: grace notes are heard one after another, so how many and in what order counts', () => {
+  const of = (a, b) => { const { wrong, pct, ...c } = compareSound(line([[a]], 0, '4/4'), line([[b]], 0, '4/4')); return Object.values(c); };
+  assert.deepEqual(of('~D4:8 E4:1', '~D4:8 ~D4:8 E4:1'), [3, 2, 0, 1, 0]);
+  assert.deepEqual(of('~D4:8 ~D4:8 E4:1', '~D4:8 E4:1'), [2, 2, 0, 0, 1]);
+  assert.deepEqual(of('~F4:8 ~D4:8 E4:1', '~D4:8 ~F4:8 E4:1'), [3, 1, 0, 2, 2]);
+  assert.deepEqual(of('~D4:8 ~F4:8 E4:1', '~D4:8 ~F4:8 E4:1'), [3, 3, 0, 0, 0]);
+  assert.deepEqual(of('~D4:8 ~F4:8 E4:1', '~D4:16 ~F4:16 E4:1'), [3, 3, 0, 0, 0]); // how a grace is written makes no sound
 });

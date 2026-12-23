@@ -50,5 +50,5 @@ for (const { f, r } of reports) {
 }
 console.log('\nBy prompt version');
 console.log(table([...groups].map(([v, cs]) => [v, sum(cs)])));
-console.log(`\nnotes: in the corrected text. right: pitch and length as read. pitch: read as another pitch. length: right pitch, wrong length.
+console.log(`\nnotes: in the corrected text. right: pitch and length as read. pitch: read as another pitch. length: right pitch, wrong length or tie.
 missed: not read. extra: read but not there. +meas/-meas: measures missed or made up. %: right of notes. Only corrections count.`);

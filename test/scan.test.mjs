@@ -13,7 +13,7 @@ async function ready() {
   page = await env.open('/?mock');
   await page.evaluate(async () => {
     window.P = await import('/scan.js');
-    window.makeScore = ({ n, deg = 0, w = 1400, gap = 14, spacing = 210, noise = 0.08, shade = true, seed = 1, notes = true, curl = 0 }) => {
+    window.makeScore = ({ n, deg = 0, w = 1400, gap = 14, spacing = 210, noise = 0.08, shade = true, seed = 1, notes = true, curl = 0, beams = false }) => {
       let s = seed;
       const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
       const h = 300 + n * spacing, c = document.createElement('canvas');
@@ -45,6 +45,10 @@ async function ready() {
           g.beginPath(); g.ellipse(x, y, gap * 0.62, gap * 0.45, -0.45, 0, Math.PI * 2); g.fill();
           if (step < 4) g.fillRect(x + gap * 0.5, y - 3.2 * gap, 2, 3.2 * gap); else g.fillRect(x - gap * 0.6, y, 2, 3.2 * gap);
           if (rnd() < 0.3) g.fillText(String(1 + Math.floor(rnd() * 4)), x - 8, top - 2.2 * gap);
+        }
+        if (beams) for (let x = x0 + 60; x < x1 - 150; x += 160) for (const k of [1.2, 2]) { // sixteenths beamed inside the staff
+          const lean = (rnd() - 0.5) * gap;
+          g.beginPath(); g.moveTo(x, top + k * gap); g.lineTo(x + 120, top + k * gap + lean); g.lineTo(x + 120, top + (k + 0.5) * gap + lean); g.lineTo(x, top + (k + 0.5) * gap); g.fill();
         }
         g.font = 'italic 22px serif';
         g.fillText('p  i  m  a  m  i      cresc.', x0 + 30, top + 4 * gap + 62);
@@ -94,10 +98,48 @@ for (const [n, deg, gap, spacing] of [[1, 0], [3, 0], [5, 1.5], [6, -2.5], [8, 3
   });
 }
 
+// The page on a wooden table, as in the owner's photos: grain runs along the staves, at about their line distance.
+// A pale table with strong grain can still leave a box too many, but no staff may be lost to it.
+for (const [wood, seed] of [['dark', 1], ['dark', 2], ['dark', 3], ['dark', 13], ['dark', 24], ['pale', 4], ['pale', 5], ['pale', 16]]) test(`findLines: wood grain around the page is not taken for staves (${wood} table, ${seed})`, async () => {
+  const p = await ready();
+  const r = await p.evaluate(({ pale, seed }) => {
+    const s = window.makeScore({ n: 4, seed, w: 1240, noise: 0.03 }), W = 1300, up = 420, H = s.h + 2 * up, c = Object.assign(document.createElement('canvas'), { width: W, height: H }), g = c.getContext('2d');
+    let q = seed * 7919; const rnd = () => ((q = (q * 16807) % 2147483647) / 2147483647);
+    g.fillStyle = pale ? '#cfae84' : '#6b3a1e'; g.fillRect(0, 0, W, H);
+    for (let i = 0; i < H * 1.1; i++) { // streaks, most of them long and wavering
+      const y = rnd() * H, x = rnd() * W - 200, len = 150 + rnd() * 900, wave = rnd() * 3, dark = rnd() < 0.6;
+      g.strokeStyle = dark ? `rgba(30,12,4,${(pale ? 0.05 : 0.25) + rnd() * (pale ? 0.25 : 0.5)})` : `rgba(190,120,70,${0.15 + rnd() * 0.3})`;
+      g.lineWidth = 1 + rnd() * 2.5;
+      g.beginPath();
+      for (let k = 0; k <= len; k += 25) g.lineTo(x + k, y + wave * Math.sin(k / 170 + i));
+      g.stroke();
+    }
+    g.drawImage(s.canvas, 30, up);
+    const f = window.P.findLines(c);
+    return { bands: f.bands, mids: s.mids.map((m) => (m * s.h + up) / H), spacing: (s.spacing * s.h) / H };
+  }, { pale: wood === 'pale', seed });
+  if (wood === 'pale') { // keep the band nearest each staff
+    assert.ok(r.bands.length <= 8, `${r.bands.length} bands`);
+    r.bands = r.mids.map((m) => r.bands.reduce((a, b) => (Math.abs((a.y0 + a.y1) / 2 - m) <= Math.abs((b.y0 + b.y1) / 2 - m) ? a : b)));
+  }
+  checkBands(r, 4, 'on a table');
+});
+
 test('findLines: staves with wider line spacing and a slight curl', async () => {
   const p = await ready();
   const r = await p.evaluate(() => window.lines({ n: 4, gap: 20, spacing: 280, curl: 6, seed: 3 }));
   checkBands(r, 4, 'wide, curled');
+});
+
+test('findLines: staves full of sixteenths beamed inside the staff are all kept, and so is a short last line', async () => {
+  const p = await ready();
+  for (const o of [{ n: 6, seed: 2 }, { n: 10, gap: 10, spacing: 150, seed: 6 }, { n: 5, deg: 1.5, seed: 8 }]) checkBands(await p.evaluate((o) => window.lines({ ...o, beams: true }), o), o.n, `beams, ${o.n} staves`);
+  const r = await p.evaluate(() => {
+    const s = window.makeScore({ n: 5, seed: 4 }), g = s.canvas.getContext('2d'), y = s.mids[4] * s.h;
+    g.fillStyle = '#d8d2c4'; g.fillRect(620, y - 90, 780, 190); // the last staff stops after 40% of the width
+    return { bands: window.P.findLines(s.canvas).bands, mids: s.mids, spacing: s.spacing };
+  });
+  checkBands(r, 5, 'short last line');
 });
 
 test('findLines: a page with no staves gives no bands, and a blank page does not throw', async () => {

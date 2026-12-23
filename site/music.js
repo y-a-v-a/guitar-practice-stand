@@ -278,7 +278,7 @@ export function assignTab(measures, tuning = 'std', capo = 0) {
   for (const m of measures) {
     const flag = (x) => { if (!m.issues.includes(x)) m.issues.push(x); };
     for (const v of m.voices) for (const ev of v.events) for (const g of ev.graces) for (const n of g.notes) {
-      graceTab(n, ev.notes[0], open, top);
+      graceTab(n, ev.notes.reduce((a, b) => (a && Math.abs(a.midi - n.midi) <= Math.abs(b.midi - n.midi) ? a : b), null), open, top);
       if (!n.str) flag(n.midi < open[5] ? 'a note below the lowest string' : 'a note above the fretboard'); // resolve says so too, with the same capo
     }
     for (const s of m.slices) {
@@ -294,7 +294,7 @@ export function assignTab(measures, tuning = 'std', capo = 0) {
   return measures;
 }
 
-// a grace note goes on its main note's string if it fits there under the top fret, else on the first string it fits
+// a grace note goes on its main note's string (in a chord: the nearest note's) if it fits there under the top fret, else on the first string it fits
 function graceTab(n, main, open, top) {
   const fits = (s) => s > 0 && n.midi - open[s - 1] >= 0 && n.midi - open[s - 1] <= top;
   const on = fits(main?.str) ? main.str : open.findIndex((_, i) => fits(i + 1)) + 1;
@@ -417,7 +417,9 @@ function hands(list, held, pos, opens, last, k = 4) {
 function fingers(slices) {
   let beam = [{ cost: 0, held: [], last: null, prev: null }];
   for (const { s, t } of slices) {
-    const list = [...new Map(s.notes.filter((n) => n.fret > 0).map((n) => [n.str, n])).values()].sort(byFret);
+    const own = new Map(); // one note per string; where two voices share it, the one with a printed finger
+    for (const n of s.notes) if (n.fret > 0 && own.get(n.str)?.finger == null) own.set(n.str, n);
+    const list = [...own.values()].sort(byFret);
     const opens = s.notes.filter((n) => n.str && n.fret === 0).map((n) => n.str);
     const next = [];
     const fr = list.map((n) => n.fret), lo = Math.min(...fr), hi = Math.max(...fr);

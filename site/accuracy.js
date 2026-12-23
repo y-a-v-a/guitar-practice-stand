@@ -2,30 +2,54 @@
 // Notes are compared as sounding pitch and length after key and carried accidentals (M.resolve), so a needless printed
 // natural or another spelling of the same pitch is not an error. Measures, then each voice's notes, are lined up by
 // sequence (edit distance), not by time, so one wrong length is one error and does not make every later note wrong.
+import { joinTies } from './audio.js';
 import { resolve } from './music.js';
 
-// a line on its own -> measures of voices (by position) of events {m: sorted midis, t: ticks, g: grace}; rests are left out
-function events(line) {
+// A line on its own, resolved and its ties joined. The meter is printed once, so a line may not say it: a tie goes over a barline
+// where the notes of the measure end, whatever the meter. One into the next line is given something to hold there, which rings
+// without end.
+function music(line) {
   let ms = [];
   try { ms = resolve([{ key: line?.key, time: line?.time, measures: Array.isArray(line?.measures) ? line.measures : [] }]); } catch { ms = []; }
-  return ms.map((m) => {
+  let at = 0;
+  for (const m of ms) { m.at = at; at += Math.max(0, ...m.voices.map((v) => v.total)); }
+  const on = (ms.at(-1)?.voices || []).map((v) => v.events.at(-1)).filter((e) => e.tie && !e.rest);
+  const evs = on.map((e) => ({ vi: e.vi, t: 0, notes: e.notes.map((n) => ({ midi: n.midi, dur: Infinity })) }));
+  joinTies([...ms, { id: 'next', at, slices: [{ evs }] }]);
+  return [ms, evs];
+}
+
+// a line -> measures of voices (by position) of events {m: sorted midis, t: ticks, g: grace, tie: tied on, as written, holds: the
+// midis that this tie keeps ringing}; rests are left out
+function events(line) {
+  const [ms, next] = music(line), before = [];
+  const link = (e, x) => { for (const n of e.notes) if (n.heldOver) before[e.vi]?.holds.add(n.midi); before[e.vi] = x; };
+  const out = ms.map((m) => {
     const vs = [];
     for (const v of m.voices) {
       const out = [];
       for (const e of v.events) {
-        for (const g of e.graces) if (g.notes.length) out.push({ m: g.notes.map((n) => n.midi).sort((a, b) => a - b), t: 0, g: true });
-        if (!e.rest && e.notes.length) out.push({ m: e.notes.map((n) => n.midi).sort((a, b) => a - b), t: Math.round(e.ticks), g: false });
+        for (const g of e.graces) if (g.notes.length) out.push({ m: g.notes.map((n) => n.midi).sort((a, b) => a - b), t: 0, g: true, tie: false, holds: new Set() });
+        if (e.rest || !e.notes.length) continue;
+        const x = { m: e.notes.map((n) => n.midi).sort((a, b) => a - b), t: Math.round(e.ticks), g: false, tie: e.tie, holds: new Set() };
+        link(e, x);
+        out.push(x);
       }
       vs[v.vi] = out;
     }
     return vs;
   });
+  for (const e of next) link(e);
+  return out;
 }
 
 const common = (a, b) => { let i = 0, j = 0, n = 0; while (i < a.length && j < b.length) { if (a[i] === b[j]) { n++; i++; j++; } else if (a[i] < b[j]) i++; else j++; } return n; };
 const sameM = (a, b) => a.length === b.length && common(a, b) === a.length;
-// cost of reading event o where the corrected text has c: 0 same, 0.3 length only, up to 0.7 pitch only, 1 both
-const cost = (o, c) => (sameM(o.m, c.m) ? 0 : 0.7 * (1 - common(o.m, c.m) / Math.max(o.m.length, c.m.length))) + (o.t === c.t ? 0 : 0.3);
+// Notes both have, tied on in only one of them, where that tie does hold a note: one that leads to another pitch is not heard, and
+// where the tie was read but the note after it wrong, the wrong pitch is the only error.
+const ties = (o, c) => c.m.filter((x) => o.m.includes(x) && ((c.holds.has(x) && !o.tie) || (o.holds.has(x) && !c.tie))).length;
+// cost of reading event o where the corrected text has c: 0 same, 0.3 length or tie only, up to 0.7 pitch only, 1 both
+const cost = (o, c) => (sameM(o.m, c.m) ? 0 : 0.7 * (1 - common(o.m, c.m) / Math.max(o.m.length, c.m.length))) + (o.t === c.t && !ties(o, c) ? 0 : 0.3);
 
 // edit distance between a and b (gap 1, substitution sub(x, y) <= 1); returns [total, pairs [i|-1, j|-1]]
 function align(a, b, sub) {
@@ -57,7 +81,9 @@ function measureInto(n, o, c) {
       n.pitch += swapped;
       n.missing += e.m.length - same - swapped;
       n.extra += r.m.length - same - swapped;
-      if (r.t === e.t) n.right += same; else n.length += same;
+      const off = r.t === e.t ? ties(r, e) : same;
+      n.length += off;
+      n.right += same - off;
     }
   }
 }
@@ -74,7 +100,7 @@ export const fixed = (n) => n.right !== n.notes || n.extra > 0 || n.added > 0 ||
 
 // r0: the line as read ({key, time, measures}); now: the line as it is. Counts, all in notes except added/removed (measures):
 // notes (in the corrected text), right (pitch and length as read), pitch (another pitch was read), length (right pitch,
-// wrong length), missing (not read at all), extra (read but not there), added and removed measures; pct = right / notes.
+// wrong length, or a tie dropped or added after it), missing (not read at all), extra (read but not there), added and removed measures; pct = right / notes.
 export function compare(r0, now) {
   const a = events(r0), b = events(now), n = ZERO();
   for (const [i, j] of align(a, b, distance)[1]) {
@@ -83,6 +109,36 @@ export function compare(r0, now) {
     else measureInto(n, a[i], b[j]);
   }
   return { ...n, pct: pct(n) };
+}
+
+// Another count of the same, by what is heard: each note struck as start, pitch and how long it rings, whichever voice it is written
+// in, and a note two voices share only once (at its longest). Tied notes are one note, as they are played (joinTies), and grace
+// notes sound one after another, so each has its place before the main note. Slurs are not looked at. For a reading against a
+// transcription made apart from it, where the voices may be split another way and still be right. Measures are lined up in order.
+// {notes, right, length, missing, extra, pct, wrong: [text]}
+export function compareSound(r0, now) {
+  const heard = (line) => music(line)[0].map((m) => {
+    const out = new Map(), put = (k, ticks) => out.set(k, Math.max(out.get(k) ?? 0, Math.round(ticks)));
+    for (const v of m.voices) for (const e of v.events) {
+      const at = Math.round(e.t);
+      e.graces.forEach((g, i) => { for (const n of g.notes) put(`grace ${n.midi}, ${e.graces.length - i} before the note at ${at}`, 0); });
+      if (!e.rest) for (const n of e.notes) if (!n.heldOver) put(`${n.midi} at ${at}`, n.ring);
+    }
+    return out;
+  });
+  const long = (ticks) => (ticks === Infinity ? 'into the next line' : ticks);
+  const a = heard(r0), b = heard(now), n = { notes: 0, right: 0, length: 0, missing: 0, extra: 0 }, wrong = [];
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const o = a[i] || new Map(), c = b[i] || new Map();
+    for (const [k, ticks] of c) {
+      n.notes++;
+      if (!o.has(k)) { n.missing++; wrong.push(`measure ${i + 1}: missed ${k}`); }
+      else if (o.get(k) !== ticks) { n.length++; wrong.push(`measure ${i + 1}: ${k} lasts ${long(o.get(k))}, not ${long(ticks)}`); }
+      else n.right++;
+    }
+    for (const k of o.keys()) if (!c.has(k)) { n.extra++; wrong.push(`measure ${i + 1}: extra ${k}`); }
+  }
+  return { ...n, pct: pct(n), wrong };
 }
 
 export function sum(list) {
