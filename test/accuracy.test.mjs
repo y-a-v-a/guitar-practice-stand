@@ -246,6 +246,18 @@ test('a tie that holds nothing is no error, and one wrong pitch beside a tie sta
   of([['E4:2_ E4:2']], [['E4:2_ F4:2']], 2, { right: 1, pitch: 1 });
 });
 
+test('ties are found in a line that doesn\'t say its meter, as every line after the first', () => {
+  const read = [['C5:2.'], ['C5:2 E5:4'], ['E5:2 G5:4']], over = [['C5:2.'], ['C5:2 E5:4_'], ['E5:2 G5:4']], on = [['C5:2.'], ['C5:2 E5:4'], ['E5:2 G5:4_']];
+  for (const time of ['3/4', undefined]) {
+    const l = (ms) => ({ key: 0, time, measures: ms.map((v) => ({ v })) });
+    check(l(read), l(over), counts({ right: 4, length: 1 }, 5));
+    check(l(read), l(on), counts({ right: 4, length: 1 }, 5));
+    const { wrong, ...c } = compareSound(l(read), l(over));
+    assert.deepEqual(c, { notes: 4, right: 3, length: 1, missing: 0, extra: 1, pct: 75 }, String(time));
+    assert.match(compareSound(l(read), l(on)).wrong.join(), /not into the next line$/);
+  }
+});
+
 /* ---------- compareSound ---------- */
 
 test('compareSound: the voices may be split another way, and a note two voices share counts once', () => {

@@ -5,13 +5,17 @@
 import { joinTies } from './audio.js';
 import { resolve } from './music.js';
 
-// a line on its own, resolved and its ties joined; a tie into the next line is given something to hold there, which rings without end
+// A line on its own, resolved and its ties joined. The meter is printed once, so a line may not say it: a tie goes over a barline
+// where the notes of the measure end, whatever the meter. One into the next line is given something to hold there, which rings
+// without end.
 function music(line) {
   let ms = [];
   try { ms = resolve([{ key: line?.key, time: line?.time, measures: Array.isArray(line?.measures) ? line.measures : [] }]); } catch { ms = []; }
-  const end = ms.at(-1), on = (end?.voices || []).map((v) => v.events.at(-1)).filter((e) => e.tie && !e.rest);
+  let at = 0;
+  for (const m of ms) { m.at = at; at += Math.max(0, ...m.voices.map((v) => v.total)); }
+  const on = (ms.at(-1)?.voices || []).map((v) => v.events.at(-1)).filter((e) => e.tie && !e.rest);
   const evs = on.map((e) => ({ vi: e.vi, t: 0, notes: e.notes.map((n) => ({ midi: n.midi, dur: Infinity })) }));
-  joinTies([...ms, { id: 'next', at: end?.at + end?.len, slices: [{ evs }] }]);
+  joinTies([...ms, { id: 'next', at, slices: [{ evs }] }]);
   return [ms, evs];
 }
 

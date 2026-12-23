@@ -7,7 +7,7 @@ import { compareSound } from '../site/accuracy.js';
 import { tidy } from '../site/backup.js';
 import { assignTab, resolve, unroll } from '../site/music.js';
 import { fromMusicXML, toMusicXML } from '../site/musicxml.js';
-import { pieces, readings, scanPhoto, withMeter } from '../tools/real.mjs';
+import { meterBefore, pieces, readings, scanPhoto, withMeter } from '../tools/real.mjs';
 import { useBrowser } from './browser.mjs';
 
 const all = await pieces(), env = useBrowser(), none = !all.length && 'no real scores here';
@@ -65,4 +65,11 @@ test('real scores: saved blind readings hold every measure and at least 97% of t
     const c = want.map((l, i) => compareSound(got[i], l)), n = (k) => c.reduce((a, x) => a + x[k], 0);
     assert.ok(n('right') >= 0.97 * n('notes') && n('extra') <= 0.03 * n('notes'), `${r.file}: ${n('right')} of ${n('notes')}, ${n('extra')} extra\n${c.flatMap((x) => x.wrong).join('\n')}`);
   }
+});
+
+test('the meter is carried from line to line as in the app: also one that changes within a line', () => {
+  const lines = [{ measures: [{ v: ['C5:1'] }, { v: ['C5:2.'], time: '3/4' }] }, { measures: [{ v: ['E5:2.'] }] }, { time: '2/4', measures: [{ v: ['E5:2'] }] }, null, { time: '0/4', measures: [{ v: ['E5:2'] }] }];
+  assert.deepEqual(withMeter(lines).map((l) => l.time), ['4/4', '3/4', '2/4', '2/4', '2/4']);
+  assert.deepEqual(lines.map((_, i) => meterBefore(lines, i)), [null, '3/4', '3/4', '2/4', '2/4']); // what the prompt says: not what is printed on the line itself
+  assert.equal(lines[1].time, undefined, 'the lines given are left as they are');
 });

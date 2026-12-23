@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compare, compareSound } from '../site/accuracy.js';
 import { tidy } from '../site/backup.js';
+import { meter, resolve } from '../site/music.js';
 import { HEADER, PROMPT, PROMPT_VERSION } from '../site/prompts.js';
 import { serve } from './serve.mjs';
 
@@ -22,8 +23,10 @@ export async function readings(name) {
   const files = await readdir(join(REAL, 'readings')).catch(() => []);
   return Promise.all(files.filter((f) => f.startsWith(name + '.') && f.endsWith('.json')).sort().map(async (f) => ({ ...(await json(join(REAL, 'readings', f))), file: f })));
 }
-// the meter is carried from line to line, as in the app
-export const withMeter = (lines) => { let time = '4/4'; return lines.map((l) => { time = l?.time || time; return { ...l, time }; }); };
+// The meter line i starts in unless it prints its own, as readLine in app.js gives it to the prompt: where the lines before it end,
+// also after a change within a line. null for the first.
+export const meterBefore = (lines, i) => resolve(lines.slice(0, i)).at(-1)?.time ?? null;
+export const withMeter = (lines) => lines.map((l, i) => ({ ...l, time: meter(l?.time).ok ? l.time : meterBefore(lines, i) || '4/4' }));
 
 // in the page: the photo through scan.js, as app.js does it; images as base64
 export const scanPhoto = (page, url, images = true) => page.evaluate(async ([url, images]) => {
@@ -49,14 +52,14 @@ async function cut(dir) {
     const page = await browser.newPage();
     await page.goto(`http://127.0.0.1:${server.address().port}/?mock`);
     for (const p of await pieces()) {
-      const r = await scanPhoto(page, `/test/fixtures/${p.photo}`), to = join(dir, p.name), time = withMeter(p.lines).map((l) => l.time), put = (f, d) => writeFile(join(to, f), Buffer.from(d, 'base64'));
+      const r = await scanPhoto(page, `/test/fixtures/${p.photo}`), to = join(dir, p.name), put = (f, d) => writeFile(join(to, f), Buffer.from(d, 'base64'));
       await mkdir(to, { recursive: true });
       await put('lines.jpg', r.boxes);
       for (const [i, imgs] of r.lines.entries()) {
         const line = `line${i + 1}`;
         await mkdir(join(to, line), { recursive: true });
         for (const [k, d] of [...imgs, ...(i ? [] : [r.top])].entries()) await put(`${line}/image${k + 1}.jpg`, d);
-        await writeFile(join(to, line, 'prompt.txt'), PROMPT({ parts: 3, time: i ? time[i - 1] : null }) + (i ? '' : HEADER(5)));
+        await writeFile(join(to, line, 'prompt.txt'), PROMPT({ parts: 3, time: meterBefore(p.lines, i) }) + (i ? '' : HEADER(5)));
       }
       console.log(`${p.name}: ${r.bands.length} lines found, ${p.lines.length} on the page`);
     }
