@@ -1,6 +1,12 @@
 // Drawing: notation (VexFlow) with a tab staff under it, the fretboard, and the rosette.
 import { KEY_SPEC, rests } from './music.js';
 
+// VexFlow draws notes as letters of its music font and measures them to space a line, so the fonts (inside vexflow.js) must be
+// ready before the first drawing: importing this module waits for them. They are only decoded, but never wait forever.
+const FONTS = [...document.fonts].filter((f) => /Bravura|Academico/.test(f.family));
+await Promise.race([Promise.allSettled(FONTS.map((f) => f.load())), new Promise((ok) => setTimeout(ok, 3000))]);
+const TEXT = 'Figtree, sans-serif'; // fingers and ending numbers, like the rest of the page
+
 const NS = 'http://www.w3.org/2000/svg';
 export const svg = (tag, at = {}, ...kids) => {
   const e = document.createElementNS(NS, tag);
@@ -14,7 +20,7 @@ const line = (n) => n.oct * 7 + STEP.indexOf(n.step); // diatonic height
 const TOP = 5 * 7 + 3, BOTTOM = 4 * 7 + 2; // F5 and E4, the outer staff lines
 
 function build(m) {
-  const F = Vex.Flow, many = m.voices.length > 1, spec = KEY_SPEC(m.key);
+  const F = VexFlow, many = m.voices.length > 1, spec = KEY_SPEC(m.key);
   const at = new Map();
   const voices = m.voices.map((v, i) => {
     const dir = many ? (i === 0 ? 1 : -1) : 0;
@@ -25,10 +31,10 @@ function build(m) {
       else {
         const list = [...ev.notes].sort((a, b) => line(a) - line(b) || a.alter - b.alter);
         const keys = ev.rest ? [many ? (i ? 'd/4' : 'f/5') : 'b/4'] : list.map((x) => x.vex);
-        n = new F.StaveNote({ keys, duration: d + (ev.rest ? 'r' : ''), dots: ev.dots, ...(dir ? { stem_direction: dir } : { auto_stem: true }) });
+        n = new F.StaveNote({ keys, duration: d + (ev.rest ? 'r' : ''), dots: ev.dots, ...(dir ? { stemDirection: dir } : { autoStem: true }) });
         for (let k = 0; k < ev.dots; k++) F.Dot.buildAndAttach([n], { all: true });
         n.setLedgerLineStyle({ strokeStyle: 'currentColor', lineWidth: 1.1 });
-        list.forEach((x, k) => { if (x.finger != null) n.addModifier(new F.FretHandFinger(String(x.finger)).setPosition(F.Modifier.Position.LEFT), k); });
+        list.forEach((x, k) => { if (x.finger != null) n.addModifier(new F.FretHandFinger(String(x.finger)).setFont(TEXT, 9, 'bold').setPosition(F.Modifier.Position.LEFT), k); });
         if (ev.graces.length) {
           const g = new F.GraceNoteGroup(ev.graces.filter((q) => q.notes.length).map((q) => new F.GraceNote({ keys: q.notes.map((x) => x.vex), duration: String(Math.max(8, q.base)), slash: ev.graces.length === 1 })), true);
           if (ev.graces.length > 1) g.beamNotes();
@@ -51,13 +57,13 @@ function build(m) {
         b++;
         if (Math.abs(sum - (6720 / small) * occ[1]) < 2) break;
       }
-      if (Math.abs(sum - (6720 / small) * occ[1]) < 2) tups.push(new F.Tuplet(notes.slice(a, b), { num_notes: occ[0], notes_occupied: occ[1], location: dir < 0 ? -1 : 1, ratioed: false }));
+      if (Math.abs(sum - (6720 / small) * occ[1]) < 2) tups.push(new F.Tuplet(notes.slice(a, b), { numNotes: occ[0], notesOccupied: occ[1], location: dir < 0 ? -1 : 1, ratioed: false }));
       a = b;
     }
-    const voice = new F.Voice({ num_beats: 4, beat_value: 4 }).setMode(F.Voice.Mode.SOFT).addTickables(notes);
+    const voice = new F.Voice({ numBeats: 4, beatValue: 4 }).setMode(F.Voice.Mode.SOFT).addTickables(notes);
     const group = m.met.compound || m.time === '3/8' ? new F.Fraction(3, 8) : m.met.d === 2 ? new F.Fraction(1, 2) : new F.Fraction(1, 4);
     let beams = [];
-    try { beams = F.Beam.generateBeams(notes, { groups: [group], ...(dir ? { stem_direction: dir } : {}) }); } catch {}
+    try { beams = F.Beam.generateBeams(notes, { groups: [group], ...(dir ? { stemDirection: dir } : {}) }); } catch {}
     tups.forEach((t) => t.setBracketed(!t.getNotes().every((n) => n.hasBeam?.())));
     return { voice, beams, tups, vi: v.vi };
   });
@@ -75,7 +81,7 @@ export function drawScore(el, ms, o = {}) {
   el.replaceChildren();
   const places = new Map(), out = { at: (m, s) => places.get(m.id + ':' + s.t), cursor() {}, rest() {}, places };
   if (!ms.length) return out;
-  const F = Vex.Flow, staff = o.mode !== 'tab', tab = o.mode !== 'staff';
+  const F = VexFlow, staff = o.mode !== 'tab', tab = o.mode !== 'staff';
   let scale = o.scale || (el.clientWidth < 520 ? 0.94 : 1.08), W = Math.max(280, el.clientWidth) / scale - 2;
 
   // a measure VexFlow can't take is drawn as a plain placeholder; the rest still renders
@@ -101,15 +107,19 @@ export function drawScore(el, ms, o = {}) {
   const rowH = above + staffH + below + (staff && tab ? 10 : 0) + tabH + 12, H = rows.length * rowH + 4;
 
   const R = new F.Renderer(el, F.Renderer.Backends.SVG);
+  const own = el.style.width;
   R.resize(full * scale, H * scale);
+  el.style.width = own; // VexFlow gives el the width of the drawing, but the page decides it: the phone turns, a wide score scrolls in it
   const ctx = R.getContext();
   ctx.scale(scale, scale);
   ctx.setFillStyle('currentColor');
   ctx.setStrokeStyle('currentColor');
+  ctx.setDefaultStyle({ fillStyle: 'currentColor', strokeStyle: 'currentColor' }); // else stems and beams are always black
   const root = el.querySelector('svg');
+  root.removeAttribute('pointer-events'); // VexFlow turns taps off for the whole drawing, ours included
   root.setAttribute('role', 'img');
   root.setAttribute('aria-label', `Score, measures ${ms[0].no} to ${ms.at(-1).no}`);
-  const base = svg('g', { stroke: 'none' }), under = svg('g', { stroke: 'none' }), over = svg('g', { stroke: 'none' });
+  const base = svg('g', { stroke: 'none' }), under = svg('g', { stroke: 'none', 'stroke-width': 0.3 }), over = svg('g', { stroke: 'none' });
   root.prepend(base, under);
   const cur = svg('rect', { class: 'cur', rx: 4, width: 22, height: rowH - 18, x: -99, y: 0 });
   under.append(cur);
@@ -124,7 +134,7 @@ export function drawScore(el, ms, o = {}) {
       const { m } = b, w = b.min + lead(b, bi === 0) + extra, kept = [base, under, over].map((g) => g.childElementCount), depth = ctx.groups?.length;
       const mg = ctx.openGroup('measure');
       try {
-        const st = new F.Stave(x, y0 + above - 40, w, { fill_style: 'var(--staff)', space_above_staff_ln: 4 });
+        const st = new F.Stave(x, y0 + above - 40, w, { spaceAboveStaffLn: 4 }).setStyle({ strokeStyle: 'var(--staff)' });
         if (bi === 0) st.addClef('treble');
         if ((bi === 0 || m.showKey) && m.key) st.addKeySignature(b.spec);
         if (meterAt(m)) st.addTimeSignature(m.time);
@@ -134,9 +144,9 @@ export function drawScore(el, ms, o = {}) {
         if (/:\|$/.test(m.bar) || m.bar === ':|:') st.setEndBarType(B.REPEAT_END);
         else if (/\|\|$/.test(m.bar)) st.setEndBarType(B.DOUBLE);
         else if (/\|\]$/.test(m.bar)) st.setEndBarType(B.END);
-        if (m.end) st.setVoltaType(F.Volta.type.BEGIN, m.end + '.', 18);
+        if (m.end) st.setVoltaType(F.Volta.type.BEGIN, m.end + '.', 18).getModifiers().at(-1).setFont(TEXT, 9, 'bold');
         st.setContext(ctx);
-        if (staff) st.draw(); else st.format();
+        if (staff) st.drawWithStyle(); else st.format();
         const x1 = st.getNoteStartX(), avail = x + w - x1 - 14;
         if (b.vs.length) b.fmt.format(b.vs, Math.max(40, avail), { stave: st });
         for (const v of b.voices) {
@@ -213,7 +223,7 @@ export function drawScore(el, ms, o = {}) {
         for (const k in chain) delete chain[k];
         const lines = (top, n, gap) => Array.from({ length: n }, (_, i) => svg('line', { x1: x, x2: x + w, y1: top + i * gap, y2: top + i * gap, stroke: 'var(--staff)' }));
         under.append(...(staff ? lines(y0 + above, 5, 10) : []), ...(tab ? lines(tabTop, 6, gap) : []));
-        over.append(svg('text', { x: x + 2, y: y0 + above - (staff ? 10 : 6), class: 'mno' }, m.no || ''), svg('text', { x: x + w / 2, y: staff ? y0 + above + 24 : tabTop + gap * 2.5 + 4, 'text-anchor': 'middle', fill: 'currentColor', 'font-size': 13 }, 'can’t draw this measure'));
+        over.append(svg('text', { x: x + 2, y: y0 + above - (staff ? 10 : 6), class: 'mno' }, m.no || ''), svg('text', { x: x + w / 2, y: staff ? y0 + above + 24 : tabTop + gap * 2.5 + 4, class: 'no', 'text-anchor': 'middle', fill: 'currentColor', 'font-size': 13 }, 'can’t draw this measure'));
       }
       if (ctx.groups && ctx.groups.length > depth) ctx.closeGroup();
       if (o.onMeasure) {
@@ -238,10 +248,10 @@ export function drawScore(el, ms, o = {}) {
 }
 
 function tie(F, ctx, a, b, i, j) {
-  const base = { first_indices: i, last_indices: j };
+  const base = { firstIndexes: i, lastIndexes: j };
   try {
-    if (a.row === b.row) new F.StaveTie({ first_note: a.n, last_note: b.n, ...base }).setContext(ctx).draw();
-    else { new F.StaveTie({ first_note: a.n, last_note: null, ...base }).setContext(ctx).draw(); new F.StaveTie({ first_note: null, last_note: b.n, ...base }).setContext(ctx).draw(); }
+    if (a.row === b.row) new F.StaveTie({ firstNote: a.n, lastNote: b.n, ...base }).setContext(ctx).draw();
+    else { new F.StaveTie({ firstNote: a.n, lastNote: null, ...base }).setContext(ctx).draw(); new F.StaveTie({ firstNote: null, lastNote: b.n, ...base }).setContext(ctx).draw(); }
   } catch {}
 }
 

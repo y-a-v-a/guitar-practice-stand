@@ -46,7 +46,7 @@ No framework, plain ES modules in `site/`:
 | `backup.js` | Cleans everything that comes in from outside |
 | `accuracy.js` | Compares Claude's reading with the corrected text |
 | `app.js` | Storage, routing, views |
-| `vexflow.js` | Vendored [VexFlow](https://github.com/0xfe/vexflow) 4.2.5 (MIT) |
+| `vexflow.js` | Vendored [VexFlow](https://github.com/vexflow/vexflow) 5.12.0 (MIT) with the fonts Bravura and Academico (SIL OFL) |
 
 A measure is stored as one string per voice, for example `E5:8 C5+G4:4. r:8 F#4@3=2:16t`. [CLAUDE.md](CLAUDE.md) describes the format, the saved data and the known gaps in detail.
 
@@ -56,7 +56,7 @@ A personal project. Reading accuracy on real photos, and syncing between two rea
 
 ## License
 
-[MIT](LICENSE). `site/vexflow.js` is VexFlow, under its own MIT license.
+[MIT](LICENSE). `site/vexflow.js` is VexFlow, under its own [MIT license](licenses/VexFlow.txt). It contains the fonts [Bravura](licenses/Bravura.txt) and [Academico](licenses/Academico.txt), under the SIL Open Font License.
 
 ---
 
