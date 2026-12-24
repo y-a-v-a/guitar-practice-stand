@@ -8,7 +8,7 @@ Started in a claude.ai chat on 2026-12-18 and moved here.
 
 - https://claude.ai/artifact/SzsCqwhoCffyxBLunfTcF3 (slug `d288cd03-3034-4566-a942-c1e919d9d12a`), private to the owner
 - Always update this one. Saved pieces and progress belong to it and do not follow a new artifact.
-- Live version `1798067510-abd9` (2026-12-23) is `site/` at commit `c043646`; the one before was `1798043555-a19d` (`f203071`). Compare with the live files before publishing in case it changed since.
+- Live version `1798095509-fc58` (2026-12-24) is `site/` at commit `e5668c2`; the one before was `1798067510-abd9` (`c043646`, the last with VexFlow 4). Compare with the live files before publishing in case it changed since.
 - Declared capabilities, all needed: `{"db":{},"assets":{},"user":{},"sample":{"images":true},"ui":{"claims":"all"}}`. Check they are still declared after publishing.
 - It was published as eight separate files. Publishing must send every file in `site/`, twelve now: `index.html`, `app.js`, `music.js`, `musicxml.js`, `progress.js`, `backup.js`, `accuracy.js`, `prompts.js`, `scan.js`, `score.js`, `audio.js`, `vexflow.js`. If the Artifact tool here takes only one HTML file, run `npm run build` and publish `dist/index.html`.
 - After publishing: reload the app on both the phone and the Mac before practising or editing measures. A device still running the older version saves whole documents and can undo measure moves made on the newer one.
