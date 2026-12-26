@@ -117,6 +117,7 @@ body[data-v=home] claude-header,body[data-v=piece] claude-header,body:not([data-
 /* practice */
 .steps{display:flex;gap:4px;margin-block:10px 12px}
 #views{gap:6px}#views .seg button{padding:6px 8px;font-size:14px}#views .tog{padding:6px 9px;font-size:14px}
+@media(max-width:480px){#views{gap:4px}#views .seg button,#views .tog{padding-inline:5px;font-size:13px}}
 .steps button{flex:1;padding:6px 2px;font-size:14px;border:0;border-radius:0;background:none;border-top:5px solid var(--line);min-height:44px}
 .steps button.did{border-top-color:var(--acc)}.steps button[aria-current=step]{border-top-color:var(--ink);box-shadow:inset 0 -2px var(--ink)}
 .say{font-size:17px;min-height:3em;max-width:62ch}

@@ -7,7 +7,8 @@ const started = [], frames = [];
 const node = () => ({ connect: (x) => x, gain: { value: 1, setTargetAtTime() {}, setValueAtTime() {}, exponentialRampToValueAtTime() {} }, frequency: { value: 0 }, Q: { value: 0 }, start() {}, stop() {} });
 class FakeContext {
   sampleRate = 4000; currentTime = 0; state = 'running'; destination = node();
-  createGain = node; createBiquadFilter = node; createDynamicsCompressor = node; createOscillator = node;
+  createGain = node; createBiquadFilter = node; createOscillator = node;
+  createDynamicsCompressor = () => ({ ...node(), threshold: {}, knee: {}, ratio: {}, attack: {}, release: {} });
   createBuffer = (c, n) => ({ getChannelData: () => new Float32Array(n) });
   createBufferSource = () => ({ ...node(), start: (t) => started.push(t) });
   resume() { return Promise.resolve(); }
