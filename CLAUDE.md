@@ -82,7 +82,7 @@ Per viewer, in `data/users/<id>/`: `piece-<id>` (lines, measures, settings, coac
 6. Backup download, the backup file picker and pasting a backup on a phone inside the artifact frame (Copy backup falls back to the text to copy by hand, like MusicXML); photos coming back after a restore were never tried with real assets.
 7. The cursor against the sound on a real phone or a Bluetooth speaker: `heard()` was tested with a fake clock and in desktop Chromium only. The first note after the audio starts may still show early there, until the browser reports its delay.
 8. VexFlow 5 in Safari and on an iPhone: notes are font text there, and only Chromium was tested.
-9. The four sounds by ear, on a phone's speaker, and the recordings inside the live artifact (if they don't load there, the Sound panel says so) and in Safari, which decodes the MP3 itself. They were only measured, in Chromium.
+9. The four sounds by ear, on a phone's speaker, and the recordings inside the live artifact (if they don't load there, the Sound panel says so) and in Safari, which decodes the MP3 itself. They were measured in Chromium; the owner listened in the live app and finds them good (2026-12-27), on which device is not noted.
 
 Capo: the score is read as written, tab frets count from the capo, fewer frets are left above it (`FRETS - capo`), and playback sounds `capo` semitones higher.
 
