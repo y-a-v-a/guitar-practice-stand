@@ -16,7 +16,7 @@ export function useBrowser({ dir = 'site' } = {}) {
   });
   after(async () => { await env.browser?.close(); env.server?.closeAllConnections(); env.server?.close(); });
 
-  // open(path, {width, height, seed, init, clock}) closes the previous page and opens a new one in a fresh context (fresh storage)
+  // open(path, {width, height, seed, init, clock, route}) closes the previous page and opens a new one in a fresh context (fresh storage)
   env.open = async (path = '/?mock', o = {}) => {
     await env.page?.context().close();
     const ctx = await env.browser.newContext({ viewport: { width: o.width || 390, height: o.height || 760 } });
@@ -26,6 +26,7 @@ export function useBrowser({ dir = 'site' } = {}) {
     page.setDefaultTimeout(15000);
     page.on('pageerror', (e) => env.errors.push(String(e)));
     await page.route('**/*', (r) => (/^(http:\/\/127\.0\.0\.1|blob:|data:)/.test(r.request().url()) ? r.continue() : r.abort()));
+    if (o.route) await page.route(...o.route);
     if (o.clock) await page.clock.install({ time: o.clock });
     if (o.seed) await page.addInitScript((seed) => { window.mockSeed = seed; }, o.seed);
     if (o.init) await page.addInitScript(o.init);

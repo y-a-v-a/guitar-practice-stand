@@ -114,3 +114,11 @@ test('the home text and the photo picker agree: up to four pages', async () => {
   assert.equal(await page.locator('button:text-is("Photograph next page")').count(), 0);
   assert.deepEqual(errors, []);
 });
+
+test('the back arrow is level with the title next to it', async () => {
+  await open();
+  await page.locator('.piece', { hasText: 'Romance' }).click();
+  await page.waitForSelector('.mid button');
+  const [arrow, title] = await page.evaluate(() => ['#back svg', '#where'].map((s) => { const r = document.querySelector(s).getBoundingClientRect(); return (r.top + r.bottom) / 2; }));
+  assert.ok(Math.abs(arrow - title) < 1, `arrow at ${arrow}, title at ${title}`);
+});

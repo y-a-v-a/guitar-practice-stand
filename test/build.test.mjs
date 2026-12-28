@@ -6,6 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { useBrowser, readPhoto, openExample } from './browser.mjs';
+import { SAMPLES } from '../site/samples.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const env = useBrowser({ dir: 'dist' });
@@ -22,6 +23,7 @@ test('the build is one file with everything inlined', () => {
   assert.ok(!/<script[^>]+src=/.test(html), 'no external script at all');
   assert.ok(html.includes('<head>'), 'the dev server injects the mock host after a literal <head>');
   assert.ok(html.includes('VexFlow 5.12.0') && html.includes('data:font/woff2'), 'vexflow is inside, with its fonts');
+  assert.ok(html.includes(SAMPLES[0][1]) && !/import\(\s*["']\.\/samples/.test(html), 'the recorded guitar is inside');
   // inlined code must not end its own script element early
   const scripts = html.split(/<script[^>]*>/).length - 1, ends = html.split('</script>').length - 1;
   assert.equal(scripts, ends);
@@ -38,6 +40,18 @@ test('the built page runs the example without a host', async () => {
   assert.equal(await page.innerText('.steps [aria-current]'), 'Find');
   assert.ok((await page.locator('.sheet .vf-stavenote').count()) > 0, 'notation is drawn');
   assert.match(await page.evaluate(() => localStorage.getItem('stand.docs')), /"s":1/);
+  assert.deepEqual(env.errors, []);
+});
+
+test('the built page plays the recorded guitar', async () => {
+  const page = await env.open('/', { init: () => { window.rates = []; const P = AudioBufferSourceNode.prototype, start = P.start; P.start = function (...a) { window.rates.push(this.playbackRate.value); return start.apply(this, a); }; } });
+  await openExample(page);
+  await page.click('.mid button');
+  await page.click('#views button:text-is("Sound")');
+  await page.click('.sounds button:text-is("Bright")');
+  await page.waitForFunction(() => window.rates.length === 6);
+  assert.ok((await page.evaluate(() => window.rates)).every((r) => r !== 1), 'recorded notes are played at a rate of their own');
+  assert.doesNotMatch(await page.innerText('.sounds'), /could not be loaded/);
   assert.deepEqual(env.errors, []);
 });
 

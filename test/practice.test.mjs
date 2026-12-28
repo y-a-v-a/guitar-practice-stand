@@ -397,13 +397,13 @@ test('at 320 px the practice bar fits, with the tempo readout visible', async ()
   await fitsBut(page, 'practice bar');
 });
 
-test('the Show, Photo, Fretboard and Tune row is one line at 390 px and wraps without overflow at 320 px', async () => {
+test('the Show, Photo, Fretboard, Tune and Sound row is one line at 390 px and wraps without overflow at 320 px', async () => {
   const PH = { kind: 'piece', id: 'ph', title: 'With a photo', composer: '', tempo: 80, tuning: 'std', size: 1, order: 'start', created: 9, lines: [{ state: 'done', key: 0, time: '4/4', page: 0, asset: 'x1', measures: [{ v: ['C5:4 D5:4 E5:4 F5:4'] }, { v: ['G5:4 A5:4 B5:4 C6:4'] }] }] };
   const tops = (page) => page.$$eval('#views > *', (es) => es.map((e) => Math.round(e.getBoundingClientRect().top)));
   for (const width of [390, 320]) {
     const page = await env.open('/?mock#piece-ph', { width, seed: [['piece-ph', PH]] });
     await toPractice(page, '.mid button');
-    assert.equal(await page.locator('#views > *').count(), 4, 'with the Photo button');
+    assert.equal(await page.locator('#views > *').count(), 5, 'with the Photo button');
     const t = await tops(page), rows = new Set(t.map((y) => Math.round((y - t[0]) / 20))).size; // a seg sits a pixel above a button
     if (width === 390) assert.equal(rows, 1, `one line: ${t}`);
     else assert.ok(rows <= 2, `two lines at most: ${t}`);

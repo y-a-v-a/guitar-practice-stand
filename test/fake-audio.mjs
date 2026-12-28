@@ -24,7 +24,7 @@ export function installFakeAudio() {
     resume() { this.state = 'running'; return Promise.resolve(); }
     createBiquadFilter() { return Object.assign(new Node(this), { type: '', frequency: new Param(), gain: new Param(), Q: new Param() }); }
     createGain() { return Object.assign(new Node(this), { gain: new Param(1) }); }
-    createDynamicsCompressor() { return new Node(this); }
+    createDynamicsCompressor() { return Object.assign(new Node(this), Object.fromEntries(['threshold', 'knee', 'ratio', 'attack', 'release'].map((k) => [k, new Param()]))); }
     createBuffer(ch, n, sr) { const data = new Float32Array(n); const b = { numberOfChannels: ch, length: n, sampleRate: sr, getChannelData: () => data }; clock.lastBuffer = b; return b; }
     createBufferSource() {
       const s = new Node(this);

@@ -14,7 +14,7 @@ It runs as a [claude.ai artifact](https://claude.ai): the artifact host provides
 - **Imports and exports MusicXML** (`.musicxml` and `.mxl`).
 - **Computes the tab.** Strings, frets and left-hand fingers are always worked out from the notes, so pitch and fret can't disagree. Chords that can't be fingered are flagged. A capo is supported.
 - **Teaches in sections.** Short sections, then joins between them, each with a tempo that goes up as you get it right. Progress is kept per measure.
-- **Plays it back.** A plucked-string synth with a click, ties, slurs, repeats and first and second endings.
+- **Plays it back.** A recorded classical guitar with a click, ties, slurs, repeats and first and second endings. Four sounds to choose from: concert, warm, bright, or a computed string.
 - **Tunes.** Plays the open strings to tune to.
 - **Keeps your work.** Progress syncs between devices, and everything can be backed up to one JSON file and restored.
 
@@ -40,7 +40,8 @@ No framework, plain ES modules in `site/`:
 | `prompts.js` | Everything Claude is asked |
 | `scan.js` | Straightens the photo, finds the staves, cuts one strip per line |
 | `score.js` | Notation with tab, fretboard |
-| `audio.js` | Karplus-Strong string and the loop scheduler |
+| `audio.js` | The four guitar sounds and the loop scheduler |
+| `samples.js` | The recorded guitar, made by `tools/samples.mjs` from the FreePats [Spanish classical guitar](https://github.com/freepats/spanish-classical-guitar) (public domain, CC0) |
 | `musicxml.js` | MusicXML export and import |
 | `progress.js` | Keeps progress on the same music when measures move, merges two devices |
 | `backup.js` | Cleans everything that comes in from outside |
@@ -56,7 +57,7 @@ A personal project. Reading accuracy on real photos, and syncing between two rea
 
 ## License
 
-[MIT](LICENSE). `site/vexflow.js` is VexFlow, under its own [MIT license](licenses/VexFlow.txt). It contains the fonts [Bravura](licenses/Bravura.txt) and [Academico](licenses/Academico.txt), under the SIL Open Font License.
+[MIT](LICENSE). `site/vexflow.js` is VexFlow, under its own [MIT license](licenses/VexFlow.txt). It contains the fonts [Bravura](licenses/Bravura.txt) and [Academico](licenses/Academico.txt), under the SIL Open Font License. `site/samples.js` holds recordings from the FreePats [Spanish classical guitar](licenses/SpanishClassicalGuitar.txt), in the public domain (CC0).
 
 ---
 

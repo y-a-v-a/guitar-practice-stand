@@ -288,12 +288,12 @@ function tasks(piece) {
 
 /* ---------- routing ---------- */
 
-const ui = { view: 'home', id: null, pr: null, scan: null, sel: null, undo: [] };
+const ui = { view: 'home', id: null, pr: null, scan: null, sel: null, undo: [], tune: false, sound: false };
 const player = new A.Player();
 const go = (view, id) => { const to = view === 'home' ? 'library' : view === 'scan' ? 'scan' : `${view}-${id}`; if (location.hash === '#' + to) route(); else location.hash = to; };
 function route() {
   const m = /^#(piece|practice|check)-([a-z0-9]+)$/.exec(location.hash);
-  player.stop(); clearTimeout(later); untune(); ui.tune = false;
+  player.stop(); clearTimeout(later); untune(); ui.tune = ui.sound = false;
   if (m && pieces.has(m[2])) { ui.view = m[1]; ui.id = m[2]; }
   else if (location.hash === '#scan' && ui.scan) ui.view = 'scan';
   else { ui.view = 'home'; ui.id = null; }
@@ -962,8 +962,32 @@ async function remove(piece) {
 
 /* ---------- practice ---------- */
 
-const prefs = { mode: 'both', click: true, count: true, board: true, ...local.get('prefs', {}) };
+const prefs = { mode: 'both', click: true, count: true, board: true, sound: 'concert', ...local.get('prefs', {}) };
 const keep = () => local.set('prefs', prefs);
+prefs.sound = A.setSound(prefs.sound);
+(window.requestIdleCallback || setTimeout)(() => A.load()); // the recorded guitar, before the first note is asked for
+
+const SOUNDS = {
+  concert: ['Concert', 'A classical guitar, recorded.'],
+  warm: ['Warm', 'The same guitar, played softly over the fingerboard.'],
+  bright: ['Bright', 'The same guitar, played with the nail near the bridge.'],
+  synth: ['Synth', 'A computed string, no recording.'],
+};
+// The four sounds to choose from, kept on this device. A tap plays a chord in it, or changes the sound of what is playing.
+function soundPicker() {
+  const say = h('p', { class: 'small mut', 'aria-live': 'polite', style: 'margin-top:6px' }, SOUNDS[prefs.sound][1]);
+  const pick = async (v) => {
+    prefs.sound = A.setSound(v); keep();
+    untune();
+    A.wake(); // inside the tap: iOS only starts sound from a user gesture
+    say.textContent = SOUNDS[v][1];
+    const ok = v === 'synth' || (await A.load());
+    if (prefs.sound !== v || !say.isConnected) return; // another one was tapped, or the panel is closed
+    if (!ok) say.textContent = 'The recorded guitar could not be loaded, so you hear Synth. Tap again to retry.';
+    if (!player.playing) A.trySound();
+  };
+  return h('div', { class: 'sounds' }, seg(Object.entries(SOUNDS).map(([v, [name]]) => [v, name]), prefs.sound, pick, 'Sound'), say);
+}
 
 function vPractice(piece) {
   const { secs, ms: all } = look(piece), prog = progOf(piece), pr = ui.pr;
@@ -978,7 +1002,7 @@ function vPractice(piece) {
   const top = Math.min(...ms.flatMap((m) => m.voices.map((v) => v.vi))), quiet = (vi) => (part === 'mel' ? vi !== top : part === 'bass' ? vi === top : false);
 
   const say = h('p', { class: 'say', 'aria-live': 'polite' }), steps = h('div', { class: 'steps' }), sheet = h('div', { class: 'sheet' }), act = h('div', { class: 'row' }), board = h('div', { id: 'board', hidden: !prefs.board });
-  const strip = h('div', {}), tune = h('div', {}), range = S.fretRange(ms);
+  const strip = h('div', {}), tune = h('div', {}), sounds = h('div', {}), range = S.fretRange(ms);
   const playB = btn('', toggle, 'go play'), tempo = h('div', { id: 'tempo', 'aria-live': 'off' });
   const clickB = btn('Click', () => { prefs.click = !prefs.click; keep(); clickB.setAttribute('aria-pressed', prefs.click); }, 'tog', { 'aria-pressed': String(prefs.click) });
   const countB = btn('Count-in', () => { prefs.count = !prefs.count; keep(); countB.setAttribute('aria-pressed', prefs.count); if (player.playing) { toggle(); toggle(); } }, 'tog', { 'aria-pressed': String(prefs.count) });
@@ -988,6 +1012,8 @@ function vPractice(piece) {
   // the tuning strings, open while ui.tune is set: a redraw (a change from another device) keeps them open and the note sounding
   const tunePanel = () => tune.replaceChildren(...(ui.tune ? [h('div', { style: 'margin-bottom:10px' }, tuner(piece, () => { if (player.playing) toggle(); }, true))] : []));
   tunePanel();
+  const soundPanel = () => sounds.replaceChildren(...(ui.sound ? [h('div', { style: 'margin-bottom:10px' }, soundPicker())] : []));
+  soundPanel();
 
   $('main').append(h('section', { class: 'wrap', style: 'padding-block:12px 20px' },
     h('div', { class: 'row', style: 'flex-wrap:nowrap' }, h('h2', { class: 'grow' }, isSec ? sec.name : isJoin ? 'Join ' + M.spanName(ms).toLowerCase() : 'Whole piece'),
@@ -996,8 +1022,9 @@ function vPractice(piece) {
     h('div', { class: 'row', id: 'views', style: 'margin-block:10px 6px' }, seg([['both', 'Both'], ['staff', 'Staff'], ['tab', 'Tab']], prefs.mode, (v) => { prefs.mode = v; keep(); draw(); }, 'Show'),
       photo.length > 0 && btn('Photo', (e) => { const on = !strip.childElementCount; e.target.setAttribute('aria-pressed', on); strip.replaceChildren(...(on ? photo.map((li) => h('div', { class: 'strip', style: 'margin-bottom:8px' }, h('img', { src: stripSrc(piece, li), alt: 'Photo of the score' }))) : [])); }, 'tog', { 'aria-pressed': 'false' }),
       btn('Fretboard', (e) => { prefs.board = !prefs.board; keep(); board.hidden = !prefs.board; e.target.setAttribute('aria-pressed', prefs.board); show(); }, 'tog', { 'aria-pressed': String(prefs.board) }),
-      btn('Tune', (e) => { ui.tune = !tune.childElementCount; e.target.setAttribute('aria-pressed', ui.tune); untune(); tunePanel(); }, 'tog', { 'aria-pressed': String(!!ui.tune) })),
-    tune, strip, sheet,
+      btn('Tune', (e) => { ui.tune = !tune.childElementCount; e.target.setAttribute('aria-pressed', ui.tune); untune(); tunePanel(); }, 'tog', { 'aria-pressed': String(!!ui.tune) }),
+      btn('Sound', (e) => { ui.sound = !ui.sound; e.target.setAttribute('aria-pressed', ui.sound); untune(); soundPanel(); }, 'tog', { 'aria-pressed': String(!!ui.sound) })),
+    tune, sounds, strip, sheet,
     h('p', { style: 'margin-top:6px' }, btn('Something wrong? Correct a note', () => { ui.jump = ms[0].li; go('check', piece.id); }, 'txt small')),
     coach(piece, sec, ms, () => Math.round((piece.tempo * pct) / 100))), bar);
 

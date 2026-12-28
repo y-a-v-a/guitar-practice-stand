@@ -1,8 +1,43 @@
-// Plucked-string synth (Karplus-Strong) and a loop scheduler on the audio clock.
+// The guitar (recorded, or a computed string) and a loop scheduler on the audio clock.
 import { rests } from './music.js';
 
-let ctx, bus, clickBus;
-const cache = new Map();
+let ctx, clickBus, out;
+const cache = new Map(), buses = new Map();
+
+// The sounds to choose from. rec: the recorded guitar of samples.js, else the computed string. eq: [filter, Hz, dB, Q (peaking only)].
+// The gains make them equally loud (test/sound.test.mjs), so choosing one is about its tone only.
+export const SOUNDS = {
+  concert: { rec: true, gain: 1.05, eq: [['lowshelf', 170, -3], ['highshelf', 900, 5]] },
+  warm: { rec: true, gain: 1.3, eq: [['lowshelf', 170, -3], ['highshelf', 1400, -12]] }, // flesh over the fingerboard
+  bright: { rec: true, gain: 0.95, eq: [['lowshelf', 300, -8], ['peaking', 2400, 5, 0.8], ['highshelf', 1300, 9]] }, // nail near the bridge
+  synth: { gain: 0.85, eq: [['peaking', 215, 3, 1.8], ['highshelf', 700, 4]] },
+};
+let sound = 'concert';
+export const setSound = (name) => (sound = Object.hasOwn(SOUNDS, name) ? name : 'concert');
+
+// The recordings, ready to play: [{midi, buf, from}]. They are a file of their own, fetched and decoded once, ahead of the
+// first note (decoding needs no tap). Until then, and if that fails, the computed string plays. True when they are there.
+let recs = null, loading = null;
+export const load = () => (loading ??= (async () => {
+  const { SAMPLES } = await import('./samples.js'), dec = new OfflineAudioContext(1, 1, 44100);
+  recs = await Promise.all(SAMPLES.map(async ([midi, b64]) => {
+    const raw = atob(b64), bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    const buf = await dec.decodeAudioData(bytes.buffer);
+    return { midi, buf, from: pluckedAt(buf) };
+  }));
+  return true;
+})().catch(() => { loading = null; return false; }));
+
+// Where the pluck starts in a decoded recording (s). Browsers differ in how much of an MP3's silent start they take off, and
+// a note that comes in 25 ms late is heard against the click.
+function pluckedAt(buf) {
+  const y = buf.getChannelData(0);
+  let peak = 0, i = 0;
+  for (const v of y) peak = Math.max(peak, Math.abs(v));
+  while (i < y.length && Math.abs(y[i]) < peak * 0.1) i++;
+  return Math.max(0, i / buf.sampleRate - 0.003);
+}
 
 export function wake() {
   if (!ctx) {
@@ -10,17 +45,28 @@ export function wake() {
     if (!AC) return null;
     ctx = new AC();
     try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {} // iPhone: ignore the ring switch
-    const eq = (type, f, g, q) => { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.gain.value = g; b.Q.value = q; return b; };
-    bus = ctx.createGain();
-    const chain = [bus, eq('peaking', 105, 5, 1.6), eq('peaking', 215, 4, 1.8), eq('peaking', 430, 2, 1.5), eq('highshelf', 4200, -7, 0.7), ctx.createDynamicsCompressor(), ctx.destination];
-    chain.reduce((a, b) => (a.connect(b), b));
-    bus.gain.value = 0.75;
+    // holds full chords back from clipping and leaves single notes alone: squeezed harder (the default settings), a note swells
+    // after the pluck where a string fades
+    out = ctx.createDynamicsCompressor();
+    out.threshold.value = -9; out.knee.value = 6; out.ratio.value = 8; out.attack.value = 0.002; out.release.value = 0.15;
+    out.connect(ctx.destination);
     clickBus = ctx.createGain();
     clickBus.gain.value = 0.35;
     clickBus.connect(ctx.destination);
   }
   if (ctx.state !== 'running') ctx.resume().catch(() => {});
   return ctx;
+}
+
+function busOf(name) {
+  if (!buses.has(name)) {
+    const { gain, eq } = SOUNDS[name], bus = ctx.createGain();
+    bus.gain.value = gain;
+    eq.map(([type, f, g, q]) => { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.gain.value = g; if (q) b.Q.value = q; return b; })
+      .concat(out).reduce((a, b) => (a.connect(b), b), bus);
+    buses.set(name, bus);
+  }
+  return buses.get(name);
 }
 
 // The time on the audio clock of what comes out of the speaker now; everything shown while playing goes by this. currentTime
@@ -37,52 +83,80 @@ export function heard() {
   return t <= now + 0.02 && t > now - 1 ? Math.min(t, late) : late;
 }
 
+// A computed nylon string (Karplus-Strong): one period of the string's shape goes round and round, a little duller each time.
+// What makes it nylon: overtones start weak and fade fast, whatever the pitch. Measured on two recorded classical guitars, they
+// lose 40 to 60 dB a second at 3 kHz, the fundamental about 10. With overtones that ring on it sounds like a harpsichord.
 function string(midi) {
   if (cache.has(midi)) return cache.get(midi);
-  const sr = ctx.sampleRate, f = 440 * 2 ** ((midi - 69) / 12);
+  const sr = ctx.sampleRate, f = 440 * 2 ** ((midi - 69) / 12), w = (2 * Math.PI * f) / sr;
   const secs = midi < 52 ? 4 : midi < 64 ? 3.2 : 2.4, n = Math.floor(sr * secs);
   const buf = ctx.createBuffer(1, n, sr), y = buf.getChannelData(0);
-  const S = midi > 70 ? 0.28 : 0.42, per = sr / f - S, I = Math.floor(per), fr = per - I, ap = (1 - fr) / (1 + fr);
-  const rho = 10 ** (-3 / (f * (midi < 52 ? 5.5 : midi < 64 ? 4.2 : 3)));
+  // the low-pass in the loop, a one-pole: about 4.34 k (2 pi F / sr)^2 dB lost per period at F Hz, k = a / (1 - a)^2
+  const k = 55 / (4.34 * ((2 * Math.PI * 3000) / sr) ** 2 * f), a = (2 * k + 1 - Math.sqrt(4 * k + 1)) / (2 * k);
+  const rho = 10 ** (-3 / (f * (midi < 52 ? 5.5 : midi < 64 ? 4.2 : 3))) * (1 - a);
+  // the loop is one period long: I samples, the low-pass's own delay, and an all-pass for the rest (0.5 to 1.5 samples)
+  const per = sr / f - Math.atan2(a * Math.sin(w), 1 - a * Math.cos(w)) / w, I = Math.floor(per - 0.5), d = per - I;
+  const ap = Math.sin(((1 - d) * w) / 2) / Math.sin(((1 + d) * w) / 2);
   let seed = midi * 7919 + 1;
-  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
-  // soft, flesh-and-nail excitation plucked near the soundhole
-  const ex = new Float32Array(I + 1);
-  let a = 0, b = 0;
-  for (let i = 0; i <= I; i++) { a += 0.45 * (rnd() - a); b += 0.6 * (a - b); ex[i] = b; }
-  const tap = Math.max(1, Math.round(I * 0.22));
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  // plucked at a fifth of the string with a rounded finger: partial h starts with sin(h pi / 5) / h, less the higher it is
   const line = new Float32Array(I);
-  let mean = 0;
-  for (let i = 0; i < I; i++) { line[i] = ex[i] - 0.8 * ex[(i + I - tap) % I]; mean += line[i] / I; }
-  for (let i = 0; i < I; i++) line[i] -= mean;
-  let p = 0, prev = 0, xp = 0, yp = 0, peak = 0;
+  for (let h = 1; h * f < Math.min(9000, sr / 2.2); h++) {
+    const amp = (Math.sin((h * Math.PI) / 5) / h) * Math.exp((-h * f) / 2600) * (0.8 + 0.4 * rnd());
+    for (let i = 0; i < I; i++) line[i] += amp * Math.cos((2 * Math.PI * h * i) / I);
+  }
+  let p = 0, lp = 0, xp = 0, yp = 0, dull = 0, heard = 0;
+  const early = sr * 0.4, hp = Math.exp((-2 * Math.PI * 500) / sr);
   for (let i = 0; i < n; i++) {
     const cur = line[p];
-    const x = rho * ((1 - S) * cur + S * prev);
-    prev = cur;
-    const o = ap * x + xp - ap * yp;
-    xp = x; yp = o;
-    line[p] = o;
+    lp = rho * cur + a * lp;
+    yp = ap * (lp - yp) + xp;
+    xp = lp;
+    line[p] = yp;
     p = p + 1 === I ? 0 : p + 1;
     y[i] = cur;
-    if (Math.abs(cur) > peak) peak = Math.abs(cur);
+    if (i < early) { dull = hp * dull + (1 - hp) * cur; heard += (cur - dull) ** 2 / early; } // what is left above some 500 Hz
   }
-  const fade = Math.floor(sr * 0.002), tail = Math.floor(sr * 0.3);
-  for (let i = 0; i < n; i++) y[i] = (y[i] / (peak || 1)) * Math.min(1, i / fade) * Math.min(1, (n - i) / tail);
+  // equally loud to the ear, and on a phone's speaker, all over the fretboard
+  const fade = Math.floor(sr * 0.003), tail = Math.floor(sr * 0.3), gain = 0.09 / Math.sqrt(heard || 1);
+  for (let i = 0; i < n; i++) y[i] *= gain * Math.min(1, i / fade) * Math.min(1, (n - i) / tail);
+  // the finger's knock on the wood: the first resonances of the body, gone in a tenth of a second
+  for (const [F, amp, t] of [[98, 0.16, 0.05], [204, 0.14, 0.035], [390, 0.08, 0.02]]) {
+    for (let i = 0; i < Math.min(n, sr * t * 6); i++) y[i] += amp * Math.sin((2 * Math.PI * F * i) / sr) * Math.exp(-i / (sr * t));
+  }
   cache.set(midi, buf);
   return buf;
 }
 
-export function pluck(midi, at, secs = 1.5, level = 0.5, fall = 0.09) {
+// exact: the computed string whatever sound is chosen, for tuning: it is on pitch to a cent and rings the longest
+export function pluck(midi, at, secs = 1.5, level = 0.5, fall = 0.09, exact = false) {
   if (!wake()) return;
   const t = Math.max(ctx.currentTime, at ?? 0), s = ctx.createBufferSource(), g = ctx.createGain();
-  s.buffer = string(midi);
+  const name = !exact && recs && SOUNDS[sound].rec ? sound : 'synth';
+  let from = 0;
+  if (name === 'synth') s.buffer = string(midi);
+  else {
+    const r = recs.reduce((a, b) => (Math.abs(b.midi - midi) < Math.abs(a.midi - midi) ? b : a));
+    s.buffer = r.buf;
+    s.playbackRate.value = 2 ** ((midi - r.midi) / 12);
+    from = r.from;
+  }
   g.gain.value = level;
   g.gain.setTargetAtTime(0, t + secs, fall);
-  s.connect(g).connect(bus);
-  s.start(t);
+  s.connect(g).connect(busOf(name));
+  s.start(t, from);
   s.stop(t + secs + 0.8);
   return s;
+}
+
+// A few notes to hear the chosen sound by, stopped by stopTune like the tuning notes.
+let taste = [];
+export function trySound() {
+  stopTune();
+  if (!wake()) return false;
+  const t = ctx.currentTime + 0.05;
+  taste = [40, 47, 52, 56, 59, 64].map((m, i) => pluck(m, t + i * 0.17, 2.2 - i * 0.17, 0.55, 0.25)); // E major, open strings and one finger
+  return true;
 }
 
 // Tuning by ear: one open string, plucked again every `every` seconds until stopped. Only one sounds at a time.
@@ -91,12 +165,13 @@ export function tuneNote(midi, every = 3) {
   stopTune();
   if (!wake()) return false;
   const t = (tone = { midi, src: null, timer: 0 });
-  const again = () => { const was = t.src; t.src = pluck(midi, null, every + 0.6, 0.6, 0.4); try { was?.stop(ctx.currentTime + 0.03); } catch {} };
+  const again = () => { const was = t.src; t.src = pluck(midi, null, every + 0.6, 0.6, 0.4, true); try { was?.stop(ctx.currentTime + 0.03); } catch {} };
   t.timer = setInterval(again, every * 1000);
   again();
   return true;
 }
 export function stopTune() {
+  for (const s of taste.splice(0)) try { s.stop(ctx.currentTime + 0.05); } catch {}
   if (!tone) return;
   clearInterval(tone.timer);
   try { tone.src?.stop(ctx.currentTime + 0.05); } catch {}
